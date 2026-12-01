@@ -19,8 +19,14 @@ On a device, verify guest charts → search/suggestions → play → expand/mini
 
 Dependencies: YouTubeSDK (above), [Google Sign-In](https://github.com/google/GoogleSignIn-iOS) 9.2.0, and [YouTubeKit](https://github.com/alexeichhorn/YouTubeKit) revision `e5b7d0396ce12bf3444f0d209e8436c83373b7af`.
 
-### Lyrics with Lyrica
+### Native lyrics
 
-Tap Lyrics in Now Playing to open a scrollable popup. It fetches lyrics from `GET /lyrics/?artist=…&song=…` for the current track and updates when the track changes while open. Muso cleans common YouTube title decorations, encodes query parameters, and caches successful results in memory. When an artist is missing or labeled YouTube/YouTube Music, Muso retrieves the upload channel through YouTube oEmbed; saved tracks also get this recovery when opening lyrics. Recovered artist names are saved locally and shared across track displays, including saved playlists, history, the queue, the mini player, lyrics, and Now Playing. The upload channel may differ from the artist on reposts. Muso requests word/line timestamps and highlights the current lyric against playback position. Word timing adds word highlighting when available; tracks without timing remain static. A plain-lyrics request is used if the timed lookup fails.
+Muso fetches lyrics directly over HTTPS from LRCLIB, Lrcmux, and Genius. No laptop, Python environment, local server, API key, or server URL setting is required. Internet access is needed for new lookups.
 
-Start Lyrica with `source venv/bin/activate` and `python3 run.py` in your Lyrica checkout. In Muso’s account/settings screen, set the Lyrics server URL. The simulator defaults to `http://127.0.0.1:9999`; iPhone defaults to the demonstrated `http://192.168.7.99:9999` and must share the server’s network. Update this address if your computer’s IP changes. Allow local-network access when prompted. The server must stay running; use a reachable HTTPS deployment for use away from your local network.
+Providers run concurrently. Muso displays the first usable result, then upgrades static lyrics to line-timed or word-timed lyrics when a better result arrives. Track matching checks artist/title, preserves live/remix distinctions, and considers duration when available. Genius uses public search and HTML extraction; it may be blocked or unavailable and is an optional static fallback.
+
+Successful lyrics and timestamps are saved in Application Support (up to 200 tracks), survive app restarts, and work offline. Fresh cache entries load without networking; static entries are checked again after one day and timed entries after seven days. Expired entries remain usable when offline. A changed track or dismissed popup cancels requests when no other listener needs them.
+
+The existing Lyrics popup retains smooth word/line highlighting, playback tracking, automatic centering, and static fallback. Attribution for adapted Lyrica fetching/parsing logic ships in `MusoStarter/Resources/ThirdPartyNotices.txt`.
+
+Run `sh Tests/run.sh` for deterministic provider, matching, timing, HTML parsing, cache/relaunch, upgrade, request-sharing, and cancellation checks. Run `sh Tests/run.sh --live` for an additional direct-provider lookup and an offline reload of its saved result. Physical-device connectivity and coverage across a music library should also be checked on-device.

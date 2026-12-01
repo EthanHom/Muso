@@ -4,15 +4,13 @@ struct LyricsView: View {
     @Environment(\.dismiss) private var dismiss
     let video: MusicVideo
     let timeline: PlaybackTimeline
-    @AppStorage(LyricaService.serverKey) private var server = LyricaService.defaultServer
-    @State private var result: LyricaLyrics?
+    @State private var result: LyricsDocument?
     @State private var message: String?
     @State private var loading = true
     @State private var retry = 0
 
     private struct RequestID: Equatable {
         let query: LyricsQuery
-        let server: String
         let retry: Int
     }
 
@@ -57,7 +55,7 @@ struct LyricsView: View {
                 }
             }
         }
-        .task(id: RequestID(query: LyricsQuery(video: video), server: server, retry: retry)) {
+        .task(id: RequestID(query: LyricsQuery(video: video), retry: retry)) {
             loading = true
             result = nil
             message = nil
@@ -68,22 +66,25 @@ struct LyricsView: View {
                     catch {
                         try Task.checkCancellation()
                         // An artist embedded in the title can still support a lookup.
-                        guard !LyricsQuery(video: video).artist.isEmpty else { throw LyricaError.missingTrack }
+                        guard !LyricsQuery(video: video).artist.isEmpty else { throw LyricsError.missingTrack }
                         resolved = video
                     }
                 } else {
                     resolved = video
                 }
-                let lyrics = try await LyricaService.shared.lyrics(query: LyricsQuery(video: resolved), server: server)
-                try Task.checkCancellation()
-                result = lyrics
-                loading = false
+                for try await lyrics in NativeLyricsService.shared.updates(
+                    for: LyricsQuery(video: resolved, duration: timeline.duration), refresh: retry > 0
+                ) {
+                    try Task.checkCancellation()
+                    result = lyrics
+                    loading = false
+                }
             } catch {
                 guard !Task.isCancelled else { return }
-                if let error = error as? LyricaError {
+                if let error = error as? LyricsError {
                     message = error.localizedDescription
                 } else {
-                    message = "Couldn’t load lyrics. Check that your Lyrica server is running and its address in Settings is reachable."
+                    message = "Couldn’t load lyrics. Check your internet connection and try again. Previously loaded lyrics are available offline."
                 }
                 loading = false
             }
@@ -93,7 +94,7 @@ struct LyricsView: View {
 
 private struct SyncedLyricsView: View {
     let video: MusicVideo
-    let lyrics: LyricaLyrics
+    let lyrics: LyricsDocument
     @ObservedObject var timeline: PlaybackTimeline
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -146,7 +147,7 @@ private struct SyncedLyricsView: View {
                         centerActiveLine(proxy)
                     }
                 }
-                .task {
+                .task(id: lyrics.source) {
                     // Center after the initial layout when opening mid-song.
                     await Task.yield()
                     centerActiveLine(proxy, animated: false)
