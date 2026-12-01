@@ -102,7 +102,7 @@ struct HomeView: View {
                 emptyShelf(auth.isSignedIn ? "Play a song to start your listening history." : "Sign in to keep your recently played music here.")
             } else {
                 carousel {
-                    ForEach(Array(history.recent.prefix(20).enumerated()), id: \.element.id) { index, video in
+                    ForEach(Array(history.recent.prefix(50).enumerated()), id: \.element.id) { index, video in
                         Button { player.playVideos(history.recent, startAt: index) } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 MusicArtwork(url: video.thumbnailURL).frame(width: 158, height: 158)
