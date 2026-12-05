@@ -46,7 +46,7 @@ final class NativeLyricsService {
         providers: [any LyricsProvider]? = nil,
         cache: LyricsDiskCache? = nil,
         session: URLSession = .shared,
-        preferences: LyricsPreferencesStore = .shared
+        preferences: LyricsPreferencesStore? = nil
     ) {
         let http = LyricsHTTP(session: session)
         self.injectedProviders = providers
@@ -58,7 +58,7 @@ final class NativeLyricsService {
             .genius: GeniusProvider(http: http)
         ]
         self.cache = cache ?? LyricsDiskCache()
-        self.preferences = preferences
+        self.preferences = preferences ?? .shared
     }
 
     private func activeProviders() -> [any LyricsProvider] {
@@ -106,7 +106,7 @@ final class NativeLyricsService {
                 let task = Task { await self.run(query, generation: generation, initial: cached?.result) }
                 flights[query] = Flight(generation: generation, task: task, listeners: [listener: continuation], latest: cached?.result)
             }
-            continuation.onTermination = { _ in
+            continuation.onTermination = { [weak self] _ in
                 Task { @MainActor [weak self] in self?.unsubscribe(listener, query: query) }
             }
         }

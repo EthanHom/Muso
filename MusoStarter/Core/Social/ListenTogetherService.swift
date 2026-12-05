@@ -151,7 +151,7 @@ final class ListenTogetherService: ObservableObject {
 }
 
 private final class MultipeerBridge: NSObject, MCSessionDelegate, MCNearbyServiceAdvertiserDelegate, MCNearbyServiceBrowserDelegate, @unchecked Sendable {
-    private weak var mcSession: MCSession?
+    nonisolated(unsafe) private weak var mcSession: MCSession?
     private let targetCode: String
     private let isHost: Bool
     private let onPeersChanged: @Sendable ([String]) -> Void

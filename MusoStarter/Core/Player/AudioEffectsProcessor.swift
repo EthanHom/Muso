@@ -12,7 +12,7 @@ final class AudioEffectsEngine: @unchecked Sendable {
     nonisolated static let shared = AudioEffectsEngine()
 
     private let lock = OSAllocatedUnfairLock(initialState: AudioDSPParameters())
-    private let motionManager = CMHeadphoneMotionManager()
+    nonisolated(unsafe) private let motionManager = CMHeadphoneMotionManager()
     private let motionQueue: OperationQueue = {
         let queue = OperationQueue()
         queue.name = "muso.headtracking"
@@ -103,7 +103,7 @@ final class AudioEffectsEngine: @unchecked Sendable {
             }
         )
 
-        var tap: Unmanaged<MTAudioProcessingTap>?
+        var tap: MTAudioProcessingTap?
         let status = withExtendedLifetime(context) {
             MTAudioProcessingTapCreate(
                 kCFAllocatorDefault,
@@ -112,7 +112,7 @@ final class AudioEffectsEngine: @unchecked Sendable {
                 &tap
             )
         }
-        guard status == noErr, let createdTap = tap?.takeRetainedValue() else {
+        guard status == noErr, let createdTap = tap else {
             return nil
         }
 
@@ -163,11 +163,11 @@ private final class TapContext: @unchecked Sendable {
     }
 
     private let engine: AudioEffectsEngine
-    private var sampleRate: Double = 44100
-    private var channelCount: Int = 2
-    private var filters: [[Biquad]] = []
-    private var lastGains: [Double] = []
-    private var lastEQEnabled = false
+    nonisolated(unsafe) private var sampleRate: Double = 44100
+    nonisolated(unsafe) private var channelCount: Int = 2
+    nonisolated(unsafe) private var filters: [[Biquad]] = []
+    nonisolated(unsafe) private var lastGains: [Double] = []
+    nonisolated(unsafe) private var lastEQEnabled = false
 
     nonisolated init(engine: AudioEffectsEngine) {
         self.engine = engine
