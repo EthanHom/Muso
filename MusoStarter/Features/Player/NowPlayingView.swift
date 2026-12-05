@@ -82,6 +82,7 @@ struct NowPlayingView: View {
     private var queue: some View {
         Section {
             Toggle("Autoplay", isOn: Binding(get: { player.queueStore.autoplay }, set: { player.queueStore.autoplay = $0 }))
+                .listRowBackground(Color.clear)
             ForEach(Array(player.queueStore.entries.dropFirst(player.queueStore.index + 1))) { entry in
                 HStack(spacing: 8) {
                     Button { player.playEntry(entry.id) } label: { MusicVideoRow(video: entry.video) }
@@ -92,6 +93,7 @@ struct NowPlayingView: View {
                         QueueOptionsButton(entry: entry, queue: player.queueStore, library: library)
                     }
                 }
+                .listRowBackground(Color.clear)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     Button("Remove", role: .destructive) { player.queueStore.remove(entry.id) }
                 }
@@ -102,6 +104,7 @@ struct NowPlayingView: View {
             if !player.queueStore.hasNext {
                 Text(player.queueStore.autoplay ? "More songs will be added after this track." : "This is the last track.")
                     .font(.subheadline).foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
             }
         } header: {
             HStack {
@@ -141,7 +144,7 @@ private struct QueueOptionsButton: View {
                 .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(.secondary)
                 .frame(width: 28, height: 28)
-                .background(Color.secondary.opacity(0.08), in: Circle())
+                .background(Color(.tertiarySystemFill), in: Circle())
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)

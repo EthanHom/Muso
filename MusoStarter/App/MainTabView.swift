@@ -6,6 +6,7 @@ struct MainTabView: View {
     @State private var selection: Tab = .home
     @State private var showsPlayer = false
     @StateObject private var library = LibraryStore()
+    @StateObject private var appearance = AppearanceStore()
     @StateObject private var auth: GoogleAuthStore
     @StateObject private var history: ListeningHistoryStore
     @StateObject private var player: AVPlayerService
@@ -47,10 +48,10 @@ struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $selection) {
-            HomeView(auth: auth, history: history, player: player, viewModel: home, library: library)
+            HomeView(auth: auth, history: history, player: player, viewModel: home, library: library, appearance: appearance)
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Home", systemImage: "house.fill") }.tag(Tab.home)
-            SearchView(viewModel: search, player: player, auth: auth, history: history, library: library)
+            SearchView(viewModel: search, player: player, auth: auth, history: history, library: library, appearance: appearance)
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
             LibraryView(tracks: SampleMusicCatalog.tracks, library: library, player: player)
@@ -62,11 +63,13 @@ struct MainTabView: View {
         }
         .sheet(isPresented: $showsPlayer) {
             NowPlayingView(player: player, library: library)
+                .preferredColorScheme(appearance.mode.colorScheme)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
         }
         .tint(HomePalette.coral)
+        .preferredColorScheme(appearance.mode.colorScheme)
         .onOpenURL(perform: playPlaylistURL)
         .task { await auth.restore() }
         .task(id: auth.userID) {

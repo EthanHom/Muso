@@ -15,7 +15,7 @@ struct MusicArtwork: View {
                         if let image = phase.image {
                             image.resizable().scaledToFill()
                         } else {
-                            LinearGradient(colors: [HomePalette.coral, HomePalette.ink], startPoint: .topLeading, endPoint: .bottomTrailing)
+                            LinearGradient(colors: [HomePalette.coral, HomePalette.artworkBase], startPoint: .topLeading, endPoint: .bottomTrailing)
                                 .overlay {
                                     Image(systemName: symbol)
                                         .font(.system(size: min(bounds.size.width * 0.35, 54)))

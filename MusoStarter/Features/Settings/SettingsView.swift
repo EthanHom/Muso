@@ -5,9 +5,18 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var auth: GoogleAuthStore
     @ObservedObject var history: ListeningHistoryStore
+    @ObservedObject var appearance: AppearanceStore
     var body: some View {
         NavigationStack {
             Form {
+                Section("Appearance") {
+                    Picker("Theme", selection: $appearance.mode) {
+                        ForEach(AppAppearance.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
                 Section("Your music, connected") {
                     if auth.isSignedIn {
                         Label(auth.displayName, systemImage: "person.crop.circle.fill")
@@ -37,5 +46,6 @@ struct SettingsView: View {
             .navigationTitle("Account")
             .toolbar { Button("Done") { dismiss() } }
         }
+        .preferredColorScheme(appearance.mode.colorScheme)
     }
 }

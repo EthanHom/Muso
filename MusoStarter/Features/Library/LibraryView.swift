@@ -138,7 +138,7 @@ struct AddToPlaylistMenu: View {
                 .font(.system(size: minimal ? 14 : 17, weight: .regular))
                 .foregroundStyle(minimal ? Color.secondary : Color.accentColor)
                 .frame(width: minimal ? 28 : 36, height: minimal ? 28 : 36)
-                .background(minimal ? Color.secondary.opacity(0.08) : .clear, in: Circle())
+                .background(minimal ? Color(.tertiarySystemFill) : .clear, in: Circle())
                 .frame(width: minimal ? 44 : 36, height: minimal ? 44 : 36).contentShape(Rectangle())
             }
         }

@@ -6,6 +6,7 @@ struct SearchView: View {
     @ObservedObject var auth: GoogleAuthStore
     @ObservedObject var history: ListeningHistoryStore
     @ObservedObject var library: LibraryStore
+    @ObservedObject var appearance: AppearanceStore
     @State private var operation: Task<Void, Never>?
     @State private var showsSettings = false
     @State private var queueNotice: String?
@@ -82,11 +83,12 @@ struct SearchView: View {
                 }
             }
             .padding()
+            .background(Color(.systemBackground))
             .sensoryFeedback(.success, trigger: queueNotice)
             .navigationTitle("Search Music")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button { showsSettings = true } label: { Label("Account", systemImage: "gearshape") } }
-            .sheet(isPresented: $showsSettings) { SettingsView(auth: auth, history: history) }
+            .sheet(isPresented: $showsSettings) { SettingsView(auth: auth, history: history, appearance: appearance) }
             .onDisappear { operation?.cancel() }
         }
     }
@@ -197,7 +199,7 @@ private struct SearchInputView: View {
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: 22)
-                        .strokeBorder(isFocused ? HomePalette.coral : Color.primary.opacity(0.08), lineWidth: isFocused ? 2 : 1)
+                        .strokeBorder(isFocused ? HomePalette.coral : Color(.separator), lineWidth: isFocused ? 2 : 1)
                         .allowsHitTesting(false)
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 22))

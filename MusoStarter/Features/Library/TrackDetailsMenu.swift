@@ -6,7 +6,7 @@ struct DetailsMenuLabel: View {
             .font(.system(size: 14, weight: .regular))
             .foregroundStyle(.secondary)
             .frame(width: 28, height: 28)
-            .background(Color.secondary.opacity(0.08), in: Circle())
+            .background(Color(.tertiarySystemFill), in: Circle())
             .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 }

@@ -6,6 +6,7 @@ struct HomeView: View {
     @ObservedObject var player: AVPlayerService
     @ObservedObject var viewModel: HomeViewModel
     @ObservedObject var library: LibraryStore
+    @ObservedObject var appearance: AppearanceStore
     @State private var playlistTrack: MusicVideo?
     @State private var showsAccount = false
     @State private var showsCreatePlaylist = false
@@ -52,7 +53,7 @@ struct HomeView: View {
             .sheet(item: $playlistTrack) { track in
                 TrackPlaylistPicker(library: library, track: track)
             }
-            .sheet(isPresented: $showsAccount) { SettingsView(auth: auth, history: history) }
+            .sheet(isPresented: $showsAccount) { SettingsView(auth: auth, history: history, appearance: appearance) }
             .sheet(isPresented: $showsCreatePlaylist) {
                 CreatePlaylistView(library: library) { _ in }
                     .presentationDetents([.medium])
@@ -80,7 +81,7 @@ struct HomeView: View {
                                         Image(systemName: "play.fill")
                                             .font(.body).foregroundStyle(.white)
                                             .frame(width: 40, height: 40)
-                                            .background(.ultraThinMaterial, in: Circle())
+                                            .background(.black.opacity(0.55), in: Circle())
                                             .padding(12)
                                     }
                                 Text(video.title).font(.headline).lineLimit(2)
