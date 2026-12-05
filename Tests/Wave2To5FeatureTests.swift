@@ -112,5 +112,43 @@ func testWave2To5Features() async {
     custom.resetDefaults()
     precondition(custom.hapticIntensity == .medium && custom.visibleOrderedActions.count == PlayerActionItem.allCases.count)
 
-    print("Passed: Wave 2–5 EQ/DSP, M3U/CSV/Backup, Stats, Blocking/Recs, Lyrics Romanization/Priority, and Player Customization checks.")
+    // 7. SoundCloudInput, SoundCloudParser & Multi-Source Search (Wave 6)
+    precondition(SoundCloudInput.isSoundCloudID("sc_123456789"))
+    precondition(!SoundCloudInput.isSoundCloudID("dQw4w9WgXcQ"))
+    precondition(SoundCloudInput.numericTrackID(from: "sc_98765") == "98765")
+    precondition(DownloadPathSanitizer.sanitizedTrackID("sc_98765") == "sc_98765")
+
+    precondition(SoundCloudInput.trackURL(from: "https://soundcloud.com/artist/track-name") != nil)
+    precondition(SoundCloudInput.trackURL(from: "on.soundcloud.com/AbCdE") != nil)
+    precondition(SoundCloudInput.trackURL(from: "https://soundcloud.com.evil.com/artist/track") == nil)
+    precondition(SoundCloudInput.trackURL(from: "http://soundcloud.com/artist/track") == nil)
+    precondition(SoundCloudInput.upgradeArtworkURL("https://i1.sndcdn.com/artworks-123-large.jpg")?.absoluteString == "https://i1.sndcdn.com/artworks-123-t500x500.jpg")
+
+    let scMP3 = SoundCloudTranscoding(url: URL(string: "https://api-v2.soundcloud.com/media/1/stream/progressive")!, protocolName: "progressive", mimeType: "audio/mpeg", quality: "sq", isSnipped: false)
+    let scHQ = SoundCloudTranscoding(url: URL(string: "https://api-v2.soundcloud.com/media/2/stream/progressive")!, protocolName: "progressive", mimeType: "audio/mp4; codecs=\"mp4a.40.2\"", quality: "hq", isSnipped: false)
+    let scHLS = SoundCloudTranscoding(url: URL(string: "https://api-v2.soundcloud.com/media/3/stream/hls")!, protocolName: "hls", mimeType: "audio/mpeg", quality: "sq", isSnipped: false)
+    let scSnip = SoundCloudTranscoding(url: URL(string: "https://api-v2.soundcloud.com/media/4/stream/progressive")!, protocolName: "progressive", mimeType: "audio/mpeg", quality: "hq", isSnipped: true)
+
+    let chosenHigh = SoundCloudParser.selectTranscoding(from: [scMP3, scHQ, scHLS, scSnip], quality: .high, requireProgressive: true)
+    precondition(chosenHigh == scHQ)
+    let chosenLow = SoundCloudParser.selectTranscoding(from: [scMP3, scHQ, scHLS], quality: .low, requireProgressive: true)
+    precondition(chosenLow == scMP3)
+    let hlsOnlyDownload = SoundCloudParser.selectTranscoding(from: [scHLS], quality: .high, requireProgressive: true)
+    precondition(hlsOnlyDownload == nil)
+    let hlsOnlyStream = SoundCloudParser.selectTranscoding(from: [scHLS], quality: .high, requireProgressive: false)
+    precondition(hlsOnlyStream == scHLS)
+    precondition(SoundCloudParser.extractClientID(fromScriptText: #"var cfg={client_id:"AbCdEfGhIjKlMnOpQrStUvWxYz123456"};"#) == "AbCdEfGhIjKlMnOpQrStUvWxYz123456")
+
+    let scTrack = MusicVideo(id: "sc_424242", title: "Midnight Mix", channelTitle: "DJ Test", thumbnailURL: nil)
+    let scModel = SearchViewModel(
+        service: StubYouTubeService(),
+        searchService: nil,
+        soundCloudSearch: { _ in [scTrack] }
+    )
+    scModel.source = .soundCloud
+    scModel.query = "midnight"
+    await scModel.search()
+    precondition(scModel.results.count == 1 && scModel.results.first?.id == "sc_424242")
+
+    print("Passed: Wave 2–6 EQ/DSP, M3U/CSV/Backup, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, and SoundCloud checks.")
 }

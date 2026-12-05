@@ -8,6 +8,7 @@ swiftc -module-cache-path "$test_dir/cache" -o "$test_dir/tests" \
   MusoStarter/Core/AudioPreferencesStore.swift \
   MusoStarter/Core/Downloads/DownloadModels.swift \
   MusoStarter/Core/Downloads/InnerTubeAudioResolver.swift \
+  MusoStarter/Core/SoundCloud/SoundCloudService.swift \
   MusoStarter/Core/YouTubeModels.swift \
   MusoStarter/Core/YouTubeSearchService.swift \
   MusoStarter/Core/YouTubeMusicProvider.swift \
