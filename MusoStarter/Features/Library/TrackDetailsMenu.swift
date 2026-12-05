@@ -15,6 +15,7 @@ struct TrackDetailsMenu: View {
     let video: MusicVideo
     @ObservedObject var player: AVPlayerService
     @ObservedObject var library: LibraryStore
+    @ObservedObject var downloads: DownloadManager
     var onDelete: (() -> Void)? = nil
     @State private var showsPlaylists = false
 
@@ -23,6 +24,8 @@ struct TrackDetailsMenu: View {
             Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue(video, next: true) }
             Button("Play last", systemImage: "text.append") { player.enqueue(video) }
             Button("Add to playlist", systemImage: "text.badge.plus") { showsPlaylists = true }
+            Divider()
+            DownloadMenuItems(video: video, downloads: downloads)
             if let onDelete {
                 Divider()
                 Button("Delete from playlist", systemImage: "trash", role: .destructive, action: onDelete)

@@ -34,7 +34,10 @@ final class AVPlayerService: PlayerService, ObservableObject {
     private let resolver: YouTubeServing
     var autoplaySource: ((MusicVideo, Set<String>) async throws -> [MusicVideo])?
     var onPlayed: ((MusicVideo) -> Void)?
+    var localAudioLookup: ((String) -> URL?)?
+    var localArtworkLookup: ((String) -> URL?)?
     @Published private(set) var isPreparing = false
+    @Published private(set) var isPlayingOffline = false
     private var preparation: Task<Void, Never>?
     private var preparationID = UUID()
     private var radioTask: Task<Void, Never>?
@@ -156,7 +159,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
 
     func switchAccount(_ userID: String?) {
         radioTask?.cancel(); radioTask = nil; radioRequestID = UUID(); radioSeedID = nil
-        preparation?.cancel(); preparationID = UUID(); isPreparing = false
+        preparation?.cancel(); preparationID = UUID(); isPreparing = false; isPlayingOffline = false
         pause(); player.replaceCurrentItem(with: nil); currentTrack = nil
         artworkTask?.cancel(); artwork = nil; loadID = UUID()
         timeline.update(elapsedTime: 0, duration: 0); errorMessage = nil
@@ -243,19 +246,30 @@ final class AVPlayerService: PlayerService, ObservableObject {
         preparation?.cancel()
         let request = UUID(); preparationID = request
         pause(); player.replaceCurrentItem(with: nil); currentTrack = nil
-        errorMessage = nil; isPreparing = true; isPlaying = true
+        errorMessage = nil; isPreparing = true; isPlaying = true; isPlayingOffline = false
         fillRadioQueue()
         timeline.update(elapsedTime: 0, duration: 0)
         updateNowPlaying()
+        if let localURL = entry.localURL ?? localAudioLookup?(entry.video.id) {
+            let track = PlayableTrack(
+                id: entry.video.id,
+                title: entry.video.title,
+                artist: entry.video.channelTitle,
+                artworkURL: entry.video.thumbnailURL,
+                streamURL: localURL
+            )
+            isPreparing = false
+            isPlayingOffline = localURL.isFileURL
+            install(track)
+            return
+        }
         preparation = Task { [weak self] in
             guard let self else { return }
             defer { if self.preparationID == request { self.isPreparing = false } }
             do {
-                let track: PlayableTrack
-                if let url = entry.localURL {
-                    track = PlayableTrack(id: entry.video.id, title: entry.video.title, artist: entry.video.channelTitle, artworkURL: entry.video.thumbnailURL, streamURL: url)
-                } else { track = try await self.resolver.playableTrack(for: entry.video) }
+                let track = try await self.resolver.playableTrack(for: entry.video)
                 guard !Task.isCancelled, self.preparationID == request, self.queueStore.current?.id == entry.id else { return }
+                self.isPlayingOffline = track.streamURL.isFileURL
                 self.install(track)
             } catch {
                 if !Task.isCancelled && self.preparationID == request { self.errorMessage = error.localizedDescription; self.pause() }
@@ -362,7 +376,14 @@ final class AVPlayerService: PlayerService, ObservableObject {
     }
 
     private func loadArtwork(for track: PlayableTrack, generation: UUID) {
-        guard let url = track.artworkURL else { return }
+        if let localURL = localArtworkLookup?(track.id),
+           let image = UIImage(contentsOfFile: localURL.path) {
+            artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            updateNowPlaying()
+            return
+        }
+        guard let url = track.artworkURL,
+              url.scheme?.lowercased() == "https" else { return }
         artworkTask = Task { [weak self] in
             do {
                 var request = URLRequest(url: url)
@@ -370,6 +391,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 guard !Task.isCancelled, let self, self.loadID == generation,
                       let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                      data.count <= 5_000_000,
                       let image = UIImage(data: data) else { return }
                 self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 self.updateNowPlaying()

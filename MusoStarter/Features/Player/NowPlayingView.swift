@@ -6,11 +6,13 @@ struct NowPlayingView: View {
     @State private var queueEditMode: EditMode = .inactive
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: AVPlayerService
+    @ObservedObject var downloads: DownloadManager
     @ObservedObject private var timeline: PlaybackTimeline
 
-    init(player: AVPlayerService, library: LibraryStore) {
+    init(player: AVPlayerService, library: LibraryStore, downloads: DownloadManager) {
         self.library = library
         self.player = player
+        self.downloads = downloads
         self.timeline = player.timeline
     }
 
@@ -19,17 +21,30 @@ struct NowPlayingView: View {
             List {
                 if let entry = player.queueStore.current {
                     VStack(spacing: 22) {
-                        MusicArtwork(url: entry.video.thumbnailURL)
+                        MusicArtwork(url: entry.video.thumbnailURL, localURL: downloads.localArtworkURL(for: entry.video.id))
                             .frame(maxWidth: 360)
                             .frame(maxWidth: .infinity)
                         VStack(alignment: .leading, spacing: 6) {
                             Text(entry.video.title).font(.title2.bold()).lineLimit(3)
-                            ArtistName(video: entry.video).lineLimit(2).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                ArtistName(video: entry.video).lineLimit(2).foregroundStyle(.secondary)
+                                if player.isPlayingOffline || downloads.isDownloaded(entry.video.id) {
+                                    Label("Offline", systemImage: "arrow.down.circle.fill")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(HomePalette.coral)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(HomePalette.coral.opacity(0.14), in: Capsule())
+                                }
+                            }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         if player.isPreparing { ProgressView("Preparing audio…") }
                         if let error = player.errorMessage {
                             Text(error).font(.footnote).foregroundStyle(.red)
                             Button("Retry playback") { player.playEntry(entry.id) }
+                        }
+                        if case .failed(let downloadError) = downloads.state(for: entry.video.id) {
+                            Text(downloadError).font(.footnote).foregroundStyle(.red)
                         }
                         VStack {
                             Slider(value: Binding(get: { min(timeline.elapsedTime, max(1, timeline.duration)) }, set: { player.seek(to: $0) }), in: 0...max(1, timeline.duration))
@@ -46,8 +61,12 @@ struct NowPlayingView: View {
                             Button { player.next() } label: { Image(systemName: "forward.end.fill") }
                                 .disabled(!player.queueStore.hasNext && (!player.queueStore.autoplay || player.isPreparing)).accessibilityLabel("Next track")
                         }.font(.title2).buttonStyle(.plain)
-                        HStack(spacing: 24) {
+                        HStack(spacing: 14) {
                             AddToPlaylistMenu(library: library, track: entry.video, showsTitle: true)
+                            DownloadActionButton(video: entry.video, downloads: downloads, showsTitle: true)
+                                .font(.subheadline)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
                             Button { showsLyrics = true } label: {
                                 Label("Lyrics", systemImage: "text.quote")
                             }
@@ -85,7 +104,13 @@ struct NowPlayingView: View {
                 .listRowBackground(Color.clear)
             ForEach(Array(player.queueStore.entries.dropFirst(player.queueStore.index + 1))) { entry in
                 HStack(spacing: 8) {
-                    Button { player.playEntry(entry.id) } label: { MusicVideoRow(video: entry.video) }
+                    Button { player.playEntry(entry.id) } label: {
+                        MusicVideoRow(
+                            video: entry.video,
+                            localArtworkURL: downloads.localArtworkURL(for: entry.video.id),
+                            isDownloaded: downloads.isDownloaded(entry.video.id)
+                        )
+                    }
                         .buttonStyle(.plain)
                         .disabled(queueEditMode.isEditing)
                     Spacer(minLength: 0)

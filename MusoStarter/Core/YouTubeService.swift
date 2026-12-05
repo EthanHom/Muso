@@ -46,6 +46,21 @@ final class YouTubeService: YouTubeServing {
         return playableTrack(video: video, url: stream.url)
     }
 
+    func downloadableAudioSource(for video: MusicVideo) async throws -> DownloadableAudioSource {
+        let youtube = YouTube(videoID: video.id, methods: [.local])
+        let streams = try await youtube.streams.filter { $0.isNativelyPlayable }
+        try Task.checkCancellation()
+        if let audioStream = streams.filterAudioOnly().highestAudioBitrateStream() {
+            guard DownloadPathSanitizer.validateHTTPS(audioStream.url) else { throw DownloadError.insecureURL }
+            return DownloadableAudioSource(url: audioStream.url, fileExtension: "m4a")
+        }
+        if let muxedStream = streams.filterVideoAndAudio().lowestResolutionStream() {
+            guard DownloadPathSanitizer.validateHTTPS(muxedStream.url) else { throw DownloadError.insecureURL }
+            return DownloadableAudioSource(url: muxedStream.url, fileExtension: "mp4")
+        }
+        throw DownloadError.noDownloadableStream
+    }
+
     private func playableTrack(video: MusicVideo, url: URL) -> PlayableTrack {
         PlayableTrack(id: video.id, title: video.title, artist: video.channelTitle,
                       artworkURL: video.thumbnailURL, streamURL: url)

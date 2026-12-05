@@ -6,6 +6,7 @@ struct SettingsView: View {
     @ObservedObject var auth: GoogleAuthStore
     @ObservedObject var history: ListeningHistoryStore
     @ObservedObject var appearance: AppearanceStore
+    @ObservedObject var downloads: DownloadManager
     var body: some View {
         NavigationStack {
             Form {
@@ -16,6 +17,18 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                }
+                Section("Offline downloads") {
+                    LabeledContent("Downloaded songs", value: "\(downloads.tracks.count)")
+                    LabeledContent("Storage used", value: downloads.formattedStorageSize)
+                    Text("Downloaded audio files are stored locally on this device and excluded from iCloud backup.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if !downloads.tracks.isEmpty || !downloads.activeDownloads.isEmpty {
+                        Button("Delete all downloads", role: .destructive) {
+                            downloads.deleteAllDownloads()
+                        }
+                    }
                 }
                 Section("Your music, connected") {
                     if auth.isSignedIn {

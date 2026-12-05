@@ -7,6 +7,7 @@ struct MainTabView: View {
     @State private var showsPlayer = false
     @StateObject private var library = LibraryStore()
     @StateObject private var appearance = AppearanceStore()
+    @ObservedObject private var downloads = DownloadManager.shared
     @StateObject private var auth: GoogleAuthStore
     @StateObject private var history: ListeningHistoryStore
     @StateObject private var player: AVPlayerService
@@ -20,6 +21,8 @@ struct MainTabView: View {
         let discovery = YouTubeDiscoveryService(provider: provider)
         let player = AVPlayerService()
         player.onPlayed = { history.record($0) }
+        player.localAudioLookup = { DownloadManager.shared.localAudioURL(for: $0) }
+        player.localArtworkLookup = { DownloadManager.shared.localArtworkURL(for: $0) }
         player.autoplaySource = { [weak player] seed, excluded in
             let prior = player?.queueStore.radioExclusions ?? []
             return try await discovery.recommendations(seeds: [seed] + prior, excluding: excluded)
@@ -48,21 +51,21 @@ struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $selection) {
-            HomeView(auth: auth, history: history, player: player, viewModel: home, library: library, appearance: appearance)
+            HomeView(auth: auth, history: history, player: player, viewModel: home, library: library, appearance: appearance, downloads: downloads)
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Home", systemImage: "house.fill") }.tag(Tab.home)
-            SearchView(viewModel: search, player: player, auth: auth, history: history, library: library, appearance: appearance)
+            SearchView(viewModel: search, player: player, auth: auth, history: history, library: library, appearance: appearance, downloads: downloads)
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
-            LibraryView(tracks: SampleMusicCatalog.tracks, library: library, player: player)
+            LibraryView(tracks: SampleMusicCatalog.tracks, library: library, player: player, downloads: downloads)
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Library", systemImage: "books.vertical.fill") }.tag(Tab.library)
         }
         .tabViewBottomAccessory(isEnabled: player.queueStore.current != nil) {
-            MiniPlayerView(player: player) { showsPlayer = true }
+            MiniPlayerView(player: player, downloads: downloads) { showsPlayer = true }
         }
         .sheet(isPresented: $showsPlayer) {
-            NowPlayingView(player: player, library: library)
+            NowPlayingView(player: player, library: library, downloads: downloads)
                 .preferredColorScheme(appearance.mode.colorScheme)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
