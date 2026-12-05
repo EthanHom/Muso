@@ -25,6 +25,11 @@ struct SettingsView: View {
                     Toggle("Liquid Glass controls", isOn: $appearance.liquidGlassEnabled)
                     Toggle("Pure Black dark mode", isOn: $appearance.pureBlackDarkMode)
                     Toggle("Dynamic artwork player background", isOn: $appearance.dynamicPlayerBackground)
+                    NavigationLink {
+                        PlayerCustomizationSettingsView()
+                    } label: {
+                        Label("Player Controls & Haptics", systemImage: "hand.tap")
+                    }
                 }
 
                 Section("Audio & playback") {

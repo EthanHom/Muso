@@ -51,8 +51,16 @@ struct MainTabView: View {
         _search = StateObject(wrappedValue: SearchViewModel(service: youtubeService, searchService: YouTubeSearchService(provider: provider)))
     }
 
-    private func playPlaylistURL(_ url: URL) {
-        guard url.scheme == "muso", url.host == "playlist",
+    private func handleIncomingURL(_ url: URL) {
+        guard url.scheme == "muso" else { return }
+        if url.host == "listen",
+           let code = url.pathComponents.dropFirst().first,
+           code.count == 4 {
+            ListenTogetherService.shared.joinRoom(code: code)
+            showsPlayer = true
+            return
+        }
+        guard url.host == "playlist",
               let idString = url.pathComponents.dropFirst().first,
               let id = UUID(uuidString: idString),
               let playlist = library.playlists.first(where: { $0.id == id }),
@@ -71,7 +79,18 @@ struct MainTabView: View {
             HomeView(auth: auth, history: history, player: player, viewModel: home, library: library, appearance: appearance, downloads: downloads)
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Home", systemImage: "house.fill") }.tag(Tab.home)
-            SearchView(viewModel: search, player: player, auth: auth, history: history, library: library, appearance: appearance, downloads: downloads)
+            SearchView(
+                viewModel: search,
+                player: player,
+                auth: auth,
+                history: history,
+                library: library,
+                appearance: appearance,
+                downloads: downloads,
+                searchResolver: { query in
+                    (try? await musicProvider.search(query))?.first
+                }
+            )
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
             LibraryView(
@@ -98,8 +117,29 @@ struct MainTabView: View {
                 .presentationCornerRadius(32)
         }
         .tint(HomePalette.coral)
-        .onAppear { appearance.applyToWindows() }
-        .onOpenURL(perform: playPlaylistURL)
+        .onAppear {
+            appearance.applyToWindows()
+            ListenTogetherService.shared.onReceiveSync = { [weak player] packet in
+                guard let player else { return }
+                let latency = max(0, Date().timeIntervalSince(packet.sentAt))
+                let targetTime = packet.elapsedTime + (packet.isPlaying ? latency : 0)
+                if player.queueStore.current?.video.id != packet.video.id {
+                    player.playVideo(packet.video)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(900))
+                        if targetTime > 1 { player.seek(to: targetTime) }
+                        if !packet.isPlaying { player.pause() }
+                    }
+                } else {
+                    if abs(player.elapsedTime - targetTime) > 2.5 {
+                        player.seek(to: targetTime)
+                    }
+                    if packet.isPlaying && !player.isPlaying { player.play() }
+                    else if !packet.isPlaying && player.isPlaying { player.pause() }
+                }
+            }
+        }
+        .onOpenURL(perform: handleIncomingURL)
         .task { await auth.restore() }
         .task(id: auth.userID) {
             let userID = auth.userID

@@ -69,6 +69,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
     private var pendingCrossfadeIn = false
     private var isCrossfadingIn = false
     private var didTriggerCrossfadeAdvance = false
+    private var lastPublishedSnapshotKey = ""
     private var cancellables: Set<AnyCancellable> = []
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
@@ -724,6 +725,13 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 }
                 self.persistPlaybackSession(force: true)
                 self.updateNowPlaying()
+                if ListenTogetherService.shared.role == .hosting, let entry = self.queueStore.current {
+                    ListenTogetherService.shared.broadcastPlayback(
+                        video: entry.video,
+                        isPlaying: self.isPlaying,
+                        elapsedTime: clamped
+                    )
+                }
             }
         }
     }
@@ -991,6 +999,30 @@ final class AVPlayerService: PlayerService, ObservableObject {
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        let snapshotKey = "\(track.id)|\(isPlaying)|\(isPlayingOffline)"
+        if snapshotKey != lastPublishedSnapshotKey {
+            lastPublishedSnapshotKey = snapshotKey
+            let artistName = VideoArtistResolver.shared.artist(for: MusicVideo(id: track.id, title: track.title, channelTitle: track.artist, thumbnailURL: track.artworkURL))
+            WidgetSnapshotStore.write(
+                NowPlayingWidgetSnapshot(
+                    trackID: track.id,
+                    title: track.title,
+                    artist: artistName,
+                    artworkURL: track.artworkURL,
+                    isPlaying: isPlaying,
+                    isOffline: isPlayingOffline,
+                    updatedAt: Date()
+                )
+            )
+            if ListenTogetherService.shared.role == .hosting, let entry = queueStore.current {
+                ListenTogetherService.shared.broadcastPlayback(
+                    video: entry.video,
+                    isPlaying: isPlaying,
+                    elapsedTime: elapsedTime
+                )
+            }
+        }
     }
 
     private func loadArtwork(for track: PlayableTrack, generation: UUID) {

@@ -8,6 +8,7 @@ struct NowPlayingView: View {
     @State private var showsSpeedSheet = false
     @State private var showsEffects = false
     @State private var showsQueues = false
+    @State private var showsListenTogether = false
     @State private var showsSaveQueueAlert = false
     @State private var saveQueueName = ""
     @State private var saveQueueNotice: String?
@@ -21,6 +22,8 @@ struct NowPlayingView: View {
     @ObservedObject var appearance: AppearanceStore
     @ObservedObject var auth: GoogleAuthStore
     @ObservedObject private var syncService: YouTubeSyncService = YouTubeSyncService.shared
+    @ObservedObject private var customization: PlayerCustomizationStore = PlayerCustomizationStore.shared
+    @ObservedObject private var listenTogether: ListenTogetherService = ListenTogetherService.shared
     @ObservedObject private var timeline: PlaybackTimeline
     @ObservedObject private var sleepTimer: SleepTimerController
     @ObservedObject private var preferences: AudioPreferencesStore
@@ -46,347 +49,92 @@ struct NowPlayingView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack(alignment: .bottom) {
-                DynamicArtworkBackground(
-                    url: player.queueStore.current?.video.thumbnailURL,
-                    localURL: player.queueStore.current.flatMap {
-                        downloads.localArtworkURL(for: $0.video.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.video.id)
-                    },
-                    pureBlack: appearance.pureBlackDarkMode,
-                    enabled: appearance.dynamicPlayerBackground
-                )
+            GeometryReader { geo in
+                let isSplitLayout = geo.size.width > geo.size.height && geo.size.width >= 640
 
-                List {
+                ZStack(alignment: .bottom) {
+                    DynamicArtworkBackground(
+                        url: player.queueStore.current?.video.thumbnailURL,
+                        localURL: player.queueStore.current.flatMap {
+                            downloads.localArtworkURL(for: $0.video.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.video.id)
+                        },
+                        pureBlack: appearance.pureBlackDarkMode,
+                        enabled: appearance.dynamicPlayerBackground
+                    )
+
                     if let entry = player.queueStore.current {
-                        VStack(spacing: 20) {
-                            MusicArtwork(
-                                url: entry.video.thumbnailURL,
-                                localURL: downloads.localArtworkURL(for: entry.video.id)
-                                    ?? LocalAudioLibraryStore.shared.artworkURL(for: entry.video.id)
-                            )
-                                .frame(maxWidth: 340)
+                        if isSplitLayout {
+                            HStack(spacing: 0) {
+                                ScrollView {
+                                    playerDeck(for: entry, maxArtwork: min(260, geo.size.height * 0.42))
+                                        .padding(20)
+                                }
+                                .frame(width: geo.size.width * 0.48)
+
+                                Divider()
+
+                                List {
+                                    queue
+                                }
+                                .environment(\.editMode, $queueEditMode)
+                                .listStyle(.plain)
+                                .scrollContentBackground(.hidden)
                                 .frame(maxWidth: .infinity)
-                                .shadow(color: .black.opacity(0.22), radius: 18, y: 10)
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(entry.video.title).font(.title2.bold()).lineLimit(3)
-                                HStack(spacing: 8) {
-                                    ArtistName(video: entry.video).lineLimit(2).foregroundStyle(.secondary)
-                                    if player.isPlayingOffline || downloads.isDownloaded(entry.video.id) {
-                                        Label("Offline", systemImage: "arrow.down.circle.fill")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(HomePalette.coral)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(HomePalette.coral.opacity(0.14), in: Capsule())
-                                    }
-                                }
-                                HStack(spacing: 8) {
-                                    if let audioSummary = player.activeAudioInfo?.formattedSummary, !audioSummary.isEmpty {
-                                        Text(audioSummary)
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(Color(.tertiarySystemFill), in: Capsule())
-                                    }
-                                    if let sleepLabel = sleepTimer.statusLabel {
-                                        Button { showsSleepTimer = true } label: {
-                                            Label(sleepLabel, systemImage: "moon.zzz.fill")
-                                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                                .foregroundStyle(HomePalette.coral)
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 3)
-                                                .background(HomePalette.coral.opacity(0.14), in: Capsule())
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-
-                            if player.isRecoveringStream {
-                                ProgressView("Reconnecting stream…")
-                                    .font(.footnote)
-                            } else if player.isPreparing {
-                                ProgressView("Preparing audio…")
                             }
-                            if let error = player.errorMessage {
-                                Text(error).font(.footnote).foregroundStyle(.red)
-                                Button("Retry playback") { player.playEntry(entry.id) }
+                        } else {
+                            List {
+                                playerDeck(for: entry, maxArtwork: 340)
+                                    .frame(maxWidth: 560)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(20)
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowSeparator(.hidden)
+                                    .listRowBackground(Color.clear)
+
+                                queue
                             }
-                            if case .failed(let downloadError) = downloads.state(for: entry.video.id) {
-                                Text(downloadError).font(.footnote).foregroundStyle(.red)
-                            }
-                            if let saveQueueNotice {
-                                Text(saveQueueNotice).font(.footnote).foregroundStyle(HomePalette.coral)
-                            }
-
-                            VStack {
-                                Slider(value: Binding(get: { min(timeline.elapsedTime, max(1, timeline.duration)) }, set: { player.seek(to: $0) }), in: 0...max(1, timeline.duration))
-                                    .disabled(timeline.duration <= 0 || player.isPreparing).accessibilityLabel("Playback position")
-                                HStack { Text(timeLabel(timeline.elapsedTime)); Spacer(); Text(timeline.duration > 0 ? timeLabel(timeline.duration) : "--:--") }
-                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-
-                            // Transport controls: Shuffle, Previous, Play/Pause, Next, Repeat
-                            MusoGlassGroup(enabled: appearance.liquidGlassEnabled, spacing: 14) {
-                                HStack(spacing: 18) {
-                                    Button { player.toggleShuffle() } label: {
-                                        Image(systemName: "shuffle")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(player.queueStore.isShuffled ? HomePalette.coral : .secondary)
-                                            .frame(width: 40, height: 40)
-                                            .musoGlass(
-                                                enabled: appearance.liquidGlassEnabled,
-                                                in: Circle(),
-                                                tint: player.queueStore.isShuffled ? HomePalette.coral.opacity(0.25) : nil,
-                                                interactive: true,
-                                                fallback: player.queueStore.isShuffled ? HomePalette.coral.opacity(0.14) : Color(.tertiarySystemFill)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(player.queueStore.isShuffled ? "Shuffle on" : "Shuffle off")
-
-                                    Button { player.previous() } label: {
-                                        Image(systemName: "backward.end.fill")
-                                            .font(.title3)
-                                            .frame(width: 48, height: 48)
-                                            .musoGlass(
-                                                enabled: appearance.liquidGlassEnabled,
-                                                in: Circle(),
-                                                interactive: true,
-                                                fallback: Color(.tertiarySystemFill)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Previous track")
-
-                                    Button { if player.isPlaying { player.pause() } else { player.play() } } label: {
-                                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                            .font(.title2)
-                                            .frame(width: 68, height: 68)
-                                            .foregroundStyle(.white)
-                                            .musoGlass(
-                                                enabled: appearance.liquidGlassEnabled,
-                                                in: Circle(),
-                                                tint: HomePalette.coral,
-                                                interactive: true,
-                                                fallback: HomePalette.coral
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-
-                                    Button { player.next() } label: {
-                                        Image(systemName: "forward.end.fill")
-                                            .font(.title3)
-                                            .frame(width: 48, height: 48)
-                                            .musoGlass(
-                                                enabled: appearance.liquidGlassEnabled,
-                                                in: Circle(),
-                                                interactive: true,
-                                                fallback: Color(.tertiarySystemFill)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(!player.queueStore.hasNextEffective && (!player.queueStore.autoplay || player.isPreparing))
-                                    .accessibilityLabel("Next track")
-
-                                    Button { player.cycleRepeatMode() } label: {
-                                        Image(systemName: player.queueStore.repeatMode.symbolName)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(player.queueStore.repeatMode == .off ? .secondary : HomePalette.coral)
-                                            .frame(width: 40, height: 40)
-                                            .musoGlass(
-                                                enabled: appearance.liquidGlassEnabled,
-                                                in: Circle(),
-                                                tint: player.queueStore.repeatMode != .off ? HomePalette.coral.opacity(0.25) : nil,
-                                                interactive: true,
-                                                fallback: player.queueStore.repeatMode != .off ? HomePalette.coral.opacity(0.14) : Color(.tertiarySystemFill)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(player.queueStore.repeatMode.label)
-                                }
-                            }
-
-                            // Action controls: Playlist, Download, Lyrics, Speed, Sleep Timer, Queues
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                MusoGlassGroup(enabled: appearance.liquidGlassEnabled, spacing: 10) {
-                                    HStack(spacing: 10) {
-                                        Button {
-                                            let wasLiked = syncService.isLiked(entry.video.id)
-                                            ContentFilterAndRecsStore.shared.recordLike(entry.video, liked: !wasLiked)
-                                            Task { await syncService.toggleLike(video: entry.video, auth: auth) }
-                                        } label: {
-                                            let liked = syncService.isLiked(entry.video.id)
-                                            Label(liked ? "Liked" : "Like", systemImage: liked ? "heart.fill" : "heart")
-                                                .font(.subheadline)
-                                                .foregroundStyle(liked ? HomePalette.coral : .primary)
-                                                .padding(.horizontal, 12)
-                                                .frame(minHeight: 44)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .musoGlass(
-                                            enabled: appearance.liquidGlassEnabled,
-                                            in: Capsule(),
-                                            tint: syncService.isLiked(entry.video.id) ? HomePalette.coral.opacity(0.22) : nil,
-                                            interactive: true,
-                                            fallback: Color(.tertiarySystemFill)
-                                        )
-                                        .accessibilityLabel(syncService.isLiked(entry.video.id) ? "Unlike track" : "Like track")
-
-                                        AddToPlaylistMenu(library: library, track: entry.video, showsTitle: true)
-                                            .musoGlass(
-                                                enabled: appearance.liquidGlassEnabled,
-                                                in: Capsule(),
-                                                interactive: true,
-                                                fallback: Color(.tertiarySystemFill)
-                                            )
-
-                                        DownloadActionButton(video: entry.video, downloads: downloads, showsTitle: true)
-                                            .font(.subheadline)
-                                            .padding(.horizontal, 12)
-                                            .frame(minHeight: 44)
-                                            .musoGlass(
-                                                enabled: appearance.liquidGlassEnabled,
-                                                in: Capsule(),
-                                                interactive: true,
-                                                fallback: Color(.tertiarySystemFill)
-                                            )
-
-                                        Button { showsLyrics = true } label: {
-                                            Label("Lyrics", systemImage: "text.quote")
-                                                .font(.subheadline)
-                                                .padding(.horizontal, 12)
-                                                .frame(minHeight: 44)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .musoGlass(
-                                            enabled: appearance.liquidGlassEnabled,
-                                            in: Capsule(),
-                                            interactive: true,
-                                            fallback: Color(.tertiarySystemFill)
-                                        )
-                                        .accessibilityHint("Opens lyrics for the current track")
-
-                                        Button { showsEffects = true } label: {
-                                            Label("EQ", systemImage: "slider.vertical.3")
-                                                .font(.subheadline)
-                                                .foregroundStyle(isAnyAudioEffectActive ? HomePalette.coral : .primary)
-                                                .padding(.horizontal, 12)
-                                                .frame(minHeight: 44)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .musoGlass(
-                                            enabled: appearance.liquidGlassEnabled,
-                                            in: Capsule(),
-                                            interactive: true,
-                                            fallback: Color(.tertiarySystemFill)
-                                        )
-                                        .accessibilityLabel("Equalizer and sound effects")
-
-                                        Button { showsSpeedSheet = true } label: {
-                                            Label(String(format: "%.2gx", preferences.playbackRate), systemImage: "gauge.with.needle")
-                                                .font(.subheadline.monospacedDigit())
-                                                .foregroundStyle(abs(preferences.playbackRate - 1.0) > 0.005 || preferences.varispeedEnabled ? HomePalette.coral : .primary)
-                                                .padding(.horizontal, 12)
-                                                .frame(minHeight: 44)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .musoGlass(
-                                            enabled: appearance.liquidGlassEnabled,
-                                            in: Capsule(),
-                                            interactive: true,
-                                            fallback: Color(.tertiarySystemFill)
-                                        )
-                                        .accessibilityLabel("Playback speed and pitch")
-
-                                        Button { showsSleepTimer = true } label: {
-                                            Label(sleepTimer.statusLabel ?? "Sleep", systemImage: sleepTimer.isActive ? "moon.zzz.fill" : "moon")
-                                                .font(.subheadline)
-                                                .foregroundStyle(sleepTimer.isActive ? HomePalette.coral : .primary)
-                                                .padding(.horizontal, 12)
-                                                .frame(minHeight: 44)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .musoGlass(
-                                            enabled: appearance.liquidGlassEnabled,
-                                            in: Capsule(),
-                                            interactive: true,
-                                            fallback: Color(.tertiarySystemFill)
-                                        )
-                                        .accessibilityLabel("Sleep timer")
-
-                                        Button { showsQueues = true } label: {
-                                            Label(player.queueStore.activeQueueName, systemImage: "rectangle.stack")
-                                                .font(.subheadline)
-                                                .padding(.horizontal, 12)
-                                                .frame(minHeight: 44)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .musoGlass(
-                                            enabled: appearance.liquidGlassEnabled,
-                                            in: Capsule(),
-                                            interactive: true,
-                                            fallback: Color(.tertiarySystemFill)
-                                        )
-                                        .accessibilityLabel("Switch saved queues")
-                                    }
-                                    .padding(.vertical, 2)
-                                }
-                            }
+                            .environment(\.editMode, $queueEditMode)
+                            .listStyle(.plain)
+                            .scrollContentBackground(.hidden)
                         }
-                        .frame(maxWidth: 560)
-                        .frame(maxWidth: .infinity)
-                        .padding(20)
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-
-                        queue
                     } else {
                         ContentUnavailableView("Nothing queued", systemImage: "music.note.list", description: Text("Play a mix from Home or choose a song in Search."))
-                            .listRowBackground(Color.clear)
                     }
-                }
-                .environment(\.editMode, $queueEditMode)
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
 
-                if let removed = player.queueStore.lastRemoved {
-                    HStack(spacing: 12) {
-                        Text("Removed \"\(removed.entry.video.title)\"")
-                            .font(.subheadline)
-                            .lineLimit(1)
-                        Spacer(minLength: 8)
-                        Button("Undo") {
-                            withAnimation { _ = player.queueStore.undoLastRemove() }
+                    if let removed = player.queueStore.lastRemoved {
+                        HStack(spacing: 12) {
+                            Text("Removed \"\(removed.entry.video.title)\"")
+                                .font(.subheadline)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                            Button("Undo") {
+                                withAnimation { _ = player.queueStore.undoLastRemove() }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(HomePalette.coral)
+                            Button {
+                                withAnimation { player.queueStore.dismissUndo() }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss undo")
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(HomePalette.coral)
-                        Button {
-                            withAnimation { player.queueStore.dismissUndo() }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Dismiss undo")
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .musoGlass(
+                            enabled: appearance.liquidGlassEnabled,
+                            in: Capsule(),
+                            interactive: true,
+                            fallback: Color(.secondarySystemBackground)
+                        )
+                        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 12)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .musoGlass(
-                        enabled: appearance.liquidGlassEnabled,
-                        in: Capsule(),
-                        interactive: true,
-                        fallback: Color(.secondarySystemBackground)
-                    )
-                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .navigationTitle("Now Playing")
@@ -421,6 +169,11 @@ struct NowPlayingView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
+            .sheet(isPresented: $showsListenTogether) {
+                ListenTogetherView(player: player)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
             .alert("Save Queue as Playlist", isPresented: $showsSaveQueueAlert) {
                 TextField("Playlist name", text: $saveQueueName)
                 Button("Save") { saveQueueAsPlaylist() }
@@ -438,6 +191,345 @@ struct NowPlayingView: View {
                         .accessibilityLabel("Manage queues")
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func playerDeck(for entry: QueueEntry, maxArtwork: CGFloat) -> some View {
+        VStack(spacing: 18) {
+            MusicArtwork(
+                url: entry.video.thumbnailURL,
+                localURL: downloads.localArtworkURL(for: entry.video.id)
+                    ?? LocalAudioLibraryStore.shared.artworkURL(for: entry.video.id)
+            )
+            .frame(maxWidth: maxArtwork, maxHeight: maxArtwork)
+            .frame(maxWidth: .infinity)
+            .shadow(color: .black.opacity(0.22), radius: 18, y: 10)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(entry.video.title).font(.title2.bold()).lineLimit(3)
+                HStack(spacing: 8) {
+                    ArtistName(video: entry.video).lineLimit(2).foregroundStyle(.secondary)
+                    if player.isPlayingOffline || downloads.isDownloaded(entry.video.id) {
+                        Label("Offline", systemImage: "arrow.down.circle.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(HomePalette.coral)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(HomePalette.coral.opacity(0.14), in: Capsule())
+                    }
+                    if listenTogether.isActive {
+                        Button { showsListenTogether = true } label: {
+                            Label("Room \(listenTogether.roomCode)", systemImage: "person.2.wave.2.fill")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(HomePalette.coral)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(HomePalette.coral.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                HStack(spacing: 8) {
+                    if let audioSummary = player.activeAudioInfo?.formattedSummary, !audioSummary.isEmpty {
+                        Text(audioSummary)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                    }
+                    if let sleepLabel = sleepTimer.statusLabel {
+                        Button { showsSleepTimer = true } label: {
+                            Label(sleepLabel, systemImage: "moon.zzz.fill")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(HomePalette.coral)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(HomePalette.coral.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+
+            if player.isRecoveringStream {
+                ProgressView("Reconnecting stream…")
+                    .font(.footnote)
+            } else if player.isPreparing {
+                ProgressView("Preparing audio…")
+            }
+            if let error = player.errorMessage {
+                Text(error).font(.footnote).foregroundStyle(.red)
+                Button("Retry playback") { player.playEntry(entry.id) }
+            }
+            if case .failed(let downloadError) = downloads.state(for: entry.video.id) {
+                Text(downloadError).font(.footnote).foregroundStyle(.red)
+            }
+            if let saveQueueNotice {
+                Text(saveQueueNotice).font(.footnote).foregroundStyle(HomePalette.coral)
+            }
+
+            VStack {
+                Slider(value: Binding(get: { min(timeline.elapsedTime, max(1, timeline.duration)) }, set: { player.seek(to: $0) }), in: 0...max(1, timeline.duration))
+                    .disabled(timeline.duration <= 0 || player.isPreparing).accessibilityLabel("Playback position")
+                HStack { Text(timeLabel(timeline.elapsedTime)); Spacer(); Text(timeline.duration > 0 ? timeLabel(timeline.duration) : "--:--") }
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+
+            // Transport controls: Shuffle, Previous, Play/Pause, Next, Repeat
+            MusoGlassGroup(enabled: appearance.liquidGlassEnabled, spacing: 14) {
+                HStack(spacing: 18) {
+                    Button { MusoHaptics.trigger(); player.toggleShuffle() } label: {
+                        Image(systemName: "shuffle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(player.queueStore.isShuffled ? HomePalette.coral : .secondary)
+                            .frame(width: 40, height: 40)
+                            .musoGlass(
+                                enabled: appearance.liquidGlassEnabled,
+                                in: Circle(),
+                                tint: player.queueStore.isShuffled ? HomePalette.coral.opacity(0.25) : nil,
+                                interactive: true,
+                                fallback: player.queueStore.isShuffled ? HomePalette.coral.opacity(0.14) : Color(.tertiarySystemFill)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(player.queueStore.isShuffled ? "Shuffle on" : "Shuffle off")
+
+                    Button { MusoHaptics.trigger(); player.previous() } label: {
+                        Image(systemName: "backward.end.fill")
+                            .font(.title3)
+                            .frame(width: 48, height: 48)
+                            .musoGlass(
+                                enabled: appearance.liquidGlassEnabled,
+                                in: Circle(),
+                                interactive: true,
+                                fallback: Color(.tertiarySystemFill)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Previous track")
+
+                    Button {
+                        MusoHaptics.trigger()
+                        if player.isPlaying { player.pause() } else { player.play() }
+                    } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title2)
+                            .frame(width: 68, height: 68)
+                            .foregroundStyle(.white)
+                            .musoGlass(
+                                enabled: appearance.liquidGlassEnabled,
+                                in: Circle(),
+                                tint: HomePalette.coral,
+                                interactive: true,
+                                fallback: HomePalette.coral
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+
+                    Button { MusoHaptics.trigger(); player.next() } label: {
+                        Image(systemName: "forward.end.fill")
+                            .font(.title3)
+                            .frame(width: 48, height: 48)
+                            .musoGlass(
+                                enabled: appearance.liquidGlassEnabled,
+                                in: Circle(),
+                                interactive: true,
+                                fallback: Color(.tertiarySystemFill)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!player.queueStore.hasNextEffective && (!player.queueStore.autoplay || player.isPreparing))
+                    .accessibilityLabel("Next track")
+
+                    Button { MusoHaptics.trigger(); player.cycleRepeatMode() } label: {
+                        Image(systemName: player.queueStore.repeatMode.symbolName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(player.queueStore.repeatMode == .off ? .secondary : HomePalette.coral)
+                            .frame(width: 40, height: 40)
+                            .musoGlass(
+                                enabled: appearance.liquidGlassEnabled,
+                                in: Circle(),
+                                tint: player.queueStore.repeatMode != .off ? HomePalette.coral.opacity(0.25) : nil,
+                                interactive: true,
+                                fallback: player.queueStore.repeatMode != .off ? HomePalette.coral.opacity(0.14) : Color(.tertiarySystemFill)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(player.queueStore.repeatMode.label)
+                }
+            }
+
+            // Customizable action controls bar
+            ScrollView(.horizontal, showsIndicators: false) {
+                MusoGlassGroup(enabled: appearance.liquidGlassEnabled, spacing: 10) {
+                    HStack(spacing: 10) {
+                        ForEach(customization.visibleOrderedActions) { action in
+                            actionControl(action, for: entry)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionControl(_ action: PlayerActionItem, for entry: QueueEntry) -> some View {
+        switch action {
+        case .like:
+            Button {
+                MusoHaptics.trigger()
+                let wasLiked = syncService.isLiked(entry.video.id)
+                ContentFilterAndRecsStore.shared.recordLike(entry.video, liked: !wasLiked)
+                Task { await syncService.toggleLike(video: entry.video, auth: auth) }
+            } label: {
+                let liked = syncService.isLiked(entry.video.id)
+                Label(liked ? "Liked" : "Like", systemImage: liked ? "heart.fill" : "heart")
+                    .font(.subheadline)
+                    .foregroundStyle(liked ? HomePalette.coral : .primary)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .musoGlass(
+                enabled: appearance.liquidGlassEnabled,
+                in: Capsule(),
+                tint: syncService.isLiked(entry.video.id) ? HomePalette.coral.opacity(0.22) : nil,
+                interactive: true,
+                fallback: Color(.tertiarySystemFill)
+            )
+            .accessibilityLabel(syncService.isLiked(entry.video.id) ? "Unlike track" : "Like track")
+
+        case .playlist:
+            AddToPlaylistMenu(library: library, track: entry.video, showsTitle: true)
+                .musoGlass(
+                    enabled: appearance.liquidGlassEnabled,
+                    in: Capsule(),
+                    interactive: true,
+                    fallback: Color(.tertiarySystemFill)
+                )
+
+        case .download:
+            if !LocalAudioLibraryStore.shared.isLocalTrackID(entry.video.id) {
+                DownloadActionButton(video: entry.video, downloads: downloads, showsTitle: true)
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .musoGlass(
+                        enabled: appearance.liquidGlassEnabled,
+                        in: Capsule(),
+                        interactive: true,
+                        fallback: Color(.tertiarySystemFill)
+                    )
+            }
+
+        case .lyrics:
+            Button { MusoHaptics.trigger(); showsLyrics = true } label: {
+                Label("Lyrics", systemImage: "text.quote")
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .musoGlass(
+                enabled: appearance.liquidGlassEnabled,
+                in: Capsule(),
+                interactive: true,
+                fallback: Color(.tertiarySystemFill)
+            )
+
+        case .equalizer:
+            Button { MusoHaptics.trigger(); showsEffects = true } label: {
+                Label("EQ", systemImage: "slider.vertical.3")
+                    .font(.subheadline)
+                    .foregroundStyle(isAnyAudioEffectActive ? HomePalette.coral : .primary)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .musoGlass(
+                enabled: appearance.liquidGlassEnabled,
+                in: Capsule(),
+                interactive: true,
+                fallback: Color(.tertiarySystemFill)
+            )
+
+        case .speed:
+            Button { MusoHaptics.trigger(); showsSpeedSheet = true } label: {
+                Label(String(format: "%.2gx", preferences.playbackRate), systemImage: "gauge.with.needle")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(abs(preferences.playbackRate - 1.0) > 0.005 || preferences.varispeedEnabled ? HomePalette.coral : .primary)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .musoGlass(
+                enabled: appearance.liquidGlassEnabled,
+                in: Capsule(),
+                interactive: true,
+                fallback: Color(.tertiarySystemFill)
+            )
+
+        case .sleepTimer:
+            Button { MusoHaptics.trigger(); showsSleepTimer = true } label: {
+                Label(sleepTimer.statusLabel ?? "Sleep", systemImage: sleepTimer.isActive ? "moon.zzz.fill" : "moon")
+                    .font(.subheadline)
+                    .foregroundStyle(sleepTimer.isActive ? HomePalette.coral : .primary)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .musoGlass(
+                enabled: appearance.liquidGlassEnabled,
+                in: Capsule(),
+                interactive: true,
+                fallback: Color(.tertiarySystemFill)
+            )
+
+        case .queues:
+            Button { MusoHaptics.trigger(); showsQueues = true } label: {
+                Label(player.queueStore.activeQueueName, systemImage: "rectangle.stack")
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .musoGlass(
+                enabled: appearance.liquidGlassEnabled,
+                in: Capsule(),
+                interactive: true,
+                fallback: Color(.tertiarySystemFill)
+            )
+
+        case .listenTogether:
+            Button { MusoHaptics.trigger(); showsListenTogether = true } label: {
+                Label(listenTogether.isActive ? listenTogether.roomCode : "Listen", systemImage: "person.2.wave.2")
+                    .font(.subheadline)
+                    .foregroundStyle(listenTogether.isActive ? HomePalette.coral : .primary)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .musoGlass(
+                enabled: appearance.liquidGlassEnabled,
+                in: Capsule(),
+                interactive: true,
+                fallback: Color(.tertiarySystemFill)
+            )
+
+        case .airPlay:
+            AirPlayRoutePickerButton()
+                .frame(width: 44, height: 44)
+                .musoGlass(
+                    enabled: appearance.liquidGlassEnabled,
+                    in: Circle(),
+                    interactive: true,
+                    fallback: Color(.tertiarySystemFill)
+                )
+                .accessibilityLabel("AirPlay and audio output")
         }
     }
 

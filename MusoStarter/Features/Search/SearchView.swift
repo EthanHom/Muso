@@ -8,8 +8,10 @@ struct SearchView: View {
     @ObservedObject var library: LibraryStore
     @ObservedObject var appearance: AppearanceStore
     @ObservedObject var downloads: DownloadManager
+    var searchResolver: (String) async -> MusicVideo? = { _ in nil }
     @State private var operation: Task<Void, Never>?
     @State private var showsSettings = false
+    @State private var showsRecognition = false
     @State private var queueNotice: String?
 
     var body: some View {
@@ -118,8 +120,23 @@ struct SearchView: View {
             .sensoryFeedback(.success, trigger: queueNotice)
             .navigationTitle("Search Music")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button { showsSettings = true } label: { Label("Account", systemImage: "gearshape") } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showsRecognition = true } label: {
+                        Label("Identify Song", systemImage: "shazam.logo.fill")
+                    }
+                    .accessibilityLabel("Identify nearby song with Shazam")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showsSettings = true } label: { Label("Account", systemImage: "gearshape") }
+                }
+            }
             .sheet(isPresented: $showsSettings) { SettingsView(auth: auth, history: history, appearance: appearance, downloads: downloads, trackResume: player.trackResumeStore) }
+            .sheet(isPresented: $showsRecognition) {
+                SongRecognitionView(player: player, library: library, searchResolver: searchResolver)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
             .onDisappear { operation?.cancel() }
         }
     }
