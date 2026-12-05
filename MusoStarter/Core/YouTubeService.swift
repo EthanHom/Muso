@@ -9,6 +9,9 @@ final class YouTubeService: YouTubeServing {
     }
 
     func video(for input: String) async throws -> MusicVideo {
+        if let scURL = SoundCloudInput.trackURL(from: input) {
+            return try await SoundCloudService.shared.resolveTrack(from: scURL)
+        }
         guard let id = YouTubeVideoInput.videoID(from: input) else {
             throw YouTubeServiceError.invalidVideoLink
         }
@@ -32,6 +35,9 @@ final class YouTubeService: YouTubeServing {
     }
 
     func playableTrack(for video: MusicVideo, quality: AudioQualityPreference) async throws -> PlayableTrack {
+        if SoundCloudInput.isSoundCloudID(video.id) {
+            return try await SoundCloudService.shared.playableTrack(for: video, quality: quality)
+        }
         let token = await fallbackAccessTokenIfAllowed()
         // Direct VISIONOS streams honor quality preferences and provide real codec/bitrate metadata.
         if let direct = try? await InnerTubeAudioResolver.shared.downloadableAudioSource(
@@ -73,6 +79,9 @@ final class YouTubeService: YouTubeServing {
     }
 
     func downloadableAudioSource(for video: MusicVideo, quality: AudioQualityPreference) async throws -> DownloadableAudioSource {
+        if SoundCloudInput.isSoundCloudID(video.id) {
+            return try await SoundCloudService.shared.downloadableAudioSource(for: video.id, quality: quality)
+        }
         let token = await fallbackAccessTokenIfAllowed()
         if let direct = try await InnerTubeAudioResolver.shared.downloadableAudioSource(
             forVideoID: video.id,

@@ -20,6 +20,19 @@ struct SearchView: View {
             VStack(alignment: .leading, spacing: 12) {
                 SearchInputView(initialQuery: viewModel.query, accountID: auth.userID, busy: busy, hasSearched: viewModel.hasSearched || viewModel.isLoading, liquidGlassEnabled: appearance.liquidGlassEnabled, suggestions: viewModel.suggestions, onClear: clearSearch, onSearch: search)
                     .id(auth.userID ?? "guest")
+                Picker("Source", selection: $viewModel.source) {
+                    ForEach(SearchViewModel.SearchSource.allCases) { source in
+                        Text(source.rawValue).tag(source)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: viewModel.source) { _, _ in
+                    let trimmed = viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        operation?.cancel()
+                        operation = Task { await viewModel.search() }
+                    }
+                }
                 if busy { ProgressView(viewModel.isLoading ? "Searching…" : "Preparing audio…") }
                 if let error = viewModel.errorMessage ?? player.errorMessage {
                     Text(error).font(.footnote).foregroundStyle(.red)
@@ -214,7 +227,7 @@ private struct SearchInputView: View {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
-                        TextField("Songs, albums, playlists, or video link", text: $query)
+                        TextField("Songs, artists, YouTube or SoundCloud link", text: $query)
                             .textFieldStyle(.plain)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)

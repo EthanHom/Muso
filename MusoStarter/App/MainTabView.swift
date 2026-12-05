@@ -40,6 +40,11 @@ struct MainTabView: View {
             DownloadManager.shared.localArtworkURL(for: id) ?? LocalAudioLibraryStore.shared.artworkURL(for: id)
         }
         player.autoplaySource = { [weak player] seed, excluded in
+            if SoundCloudInput.isSoundCloudID(seed.id) {
+                let scRelated = try await SoundCloudService.shared.relatedTracks(for: seed.id)
+                let filtered = scRelated.filter { !excluded.contains($0.id) }
+                return ContentFilterAndRecsStore.shared.rankRadioTracks(filtered)
+            }
             let prior = player?.queueStore.radioExclusions ?? []
             let raw = try await discovery.recommendations(seeds: [seed] + prior, excluding: excluded)
             return ContentFilterAndRecsStore.shared.rankRadioTracks(raw)
@@ -49,7 +54,15 @@ struct MainTabView: View {
         _history = StateObject(wrappedValue: history)
         _player = StateObject(wrappedValue: player)
         _home = StateObject(wrappedValue: HomeViewModel(discovery: discovery))
-        _search = StateObject(wrappedValue: SearchViewModel(service: youtubeService, searchService: YouTubeSearchService(provider: provider)))
+        _search = StateObject(
+            wrappedValue: SearchViewModel(
+                service: youtubeService,
+                searchService: YouTubeSearchService(provider: provider),
+                soundCloudSearch: { query in
+                    try await SoundCloudService.shared.searchTracks(query: query)
+                }
+            )
+        )
     }
 
     private func handleIncomingURL(_ url: URL) {

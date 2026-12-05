@@ -47,7 +47,9 @@ final class YouTubeSyncService: ObservableObject {
         }
         persist()
 
-        guard auth.isSignedIn, !video.id.hasPrefix("local_") else { return }
+        guard auth.isSignedIn,
+              !video.id.hasPrefix("local_"),
+              !SoundCloudInput.isSoundCloudID(video.id) else { return }
         if !auth.hasWriteScope {
             let granted = await auth.requestWriteAccess()
             guard granted else {
@@ -76,7 +78,7 @@ final class YouTubeSyncService: ObservableObject {
 
         do {
             guard let token = try await auth.accessToken() else { return "Google session expired." }
-            let ytTracks = playlist.tracks.filter { !$0.id.hasPrefix("local_") }
+            let ytTracks = playlist.tracks.filter { !$0.id.hasPrefix("local_") && !SoundCloudInput.isSoundCloudID($0.id) }
             guard !ytTracks.isEmpty else { return "Playlist contains only local files; nothing to upload." }
             let playlistID = try await Self.createPlaylist(title: playlist.name, accessToken: token)
             var added = 0

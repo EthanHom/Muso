@@ -71,6 +71,8 @@ enum PlaylistTransferService {
             lines.append("#EXTINF:-1,\(label)")
             if track.id.hasPrefix("local_") {
                 lines.append("muso://local/\(track.id)")
+            } else if SoundCloudInput.isSoundCloudID(track.id) {
+                lines.append("muso://soundcloud/\(track.id)")
             } else {
                 lines.append("https://music.youtube.com/watch?v=\(track.id)")
             }
@@ -126,7 +128,12 @@ enum PlaylistTransferService {
     static func exportCSV(tracks: [MusicVideo]) -> String {
         var lines: [String] = ["Title,Artist,YouTube ID,URL"]
         for track in tracks {
-            let url = track.id.hasPrefix("local_") ? "" : "https://music.youtube.com/watch?v=\(track.id)"
+            let url: String
+            if track.id.hasPrefix("local_") || SoundCloudInput.isSoundCloudID(track.id) {
+                url = ""
+            } else {
+                url = "https://music.youtube.com/watch?v=\(track.id)"
+            }
             lines.append([
                 csvEscape(track.title),
                 csvEscape(track.channelTitle),
