@@ -3,6 +3,13 @@ import Foundation
 struct DownloadableAudioSource: Equatable, Sendable {
     let url: URL
     let fileExtension: String
+    let userAgent: String?
+
+    init(url: URL, fileExtension: String, userAgent: String? = nil) {
+        self.url = url
+        self.fileExtension = fileExtension
+        self.userAgent = userAgent
+    }
 }
 
 struct DownloadedTrack: Identifiable, Codable, Equatable {

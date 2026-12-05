@@ -217,6 +217,9 @@ final class DownloadManager: ObservableObject {
         store.ensureDirectoriesExist()
         var request = URLRequest(url: source.url)
         request.timeoutInterval = 60
+        if let userAgent = source.userAgent, !userAgent.isEmpty {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
         let ext = DownloadPathSanitizer.sanitizedExtension(source.fileExtension)
         let task = downloadSession.downloadTask(with: request)
         task.taskDescription = "\(video.id)|\(ext)"

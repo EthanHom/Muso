@@ -135,5 +135,34 @@ import Foundation
     reloadedResume.switchAccount("userA")
     precondition(reloadedResume.resumePoint(for: "longMix0002")?.position == 900)
 
-    print("Passed: download sanitization, offline metadata/backup exclusion, session timestamp resume, and long-track resume.")
+    // 6. InnerTubeAudioParser visitorData & direct VISIONOS audio parsing
+    let swSample = Data(")]}'\n[[\"a\",\"b\",[\"noise\",\"Cgt1234567890abcd\"]]]".utf8)
+    precondition(InnerTubeAudioParser.extractVisitorData(fromSwJsData: swSample) == "Cgt1234567890abcd")
+
+    let playerJSON = """
+    {
+      "playabilityStatus": { "status": "OK" },
+      "responseContext": { "visitorData": "Cgs9876543210wxyz" },
+      "streamingData": {
+        "adaptiveFormats": [
+          { "itag": 251, "url": "https://cdn.example/opus.webm", "mimeType": "audio/webm; codecs=opus", "bitrate": 160000 },
+          { "itag": 140, "url": "https://cdn.example/aac128.m4a", "mimeType": "audio/mp4; codecs=mp4a.40.2", "averageBitrate": 128000 },
+          { "itag": 141, "url": "https://cdn.example/aac256.m4a", "mimeType": "audio/mp4; codecs=mp4a.40.2", "averageBitrate": 256000 },
+          { "itag": 141, "url": "http://insecure.example/aac512.m4a", "mimeType": "audio/mp4", "averageBitrate": 512000 },
+          { "itag": 141, "signatureCipher": "s=abc", "url": "https://cdn.example/cipher.m4a", "mimeType": "audio/mp4", "averageBitrate": 512000 }
+        ]
+      }
+    }
+    """
+    let playerData = Data(playerJSON.utf8)
+    precondition(InnerTubeAudioParser.extractResponseVisitorData(from: playerData) == "Cgs9876543210wxyz")
+    let parsedAudio = InnerTubeAudioParser.parseDownloadableSource(from: playerData, userAgent: "TestUA")
+    precondition(parsedAudio?.url.absoluteString == "https://cdn.example/aac256.m4a")
+    precondition(parsedAudio?.fileExtension == "m4a")
+    precondition(parsedAudio?.userAgent == "TestUA")
+
+    let unplayableData = Data(#"{"playabilityStatus":{"status":"LOGIN_REQUIRED"},"streamingData":{"adaptiveFormats":[{"itag":140,"url":"https://cdn.example/a.m4a","mimeType":"audio/mp4","bitrate":128000}]}}"#.utf8)
+    precondition(InnerTubeAudioParser.parseDownloadableSource(from: unplayableData, userAgent: "TestUA") == nil)
+
+    print("Passed: download sanitization, offline metadata/backup exclusion, InnerTube audio parsing, session timestamp resume, and long-track resume.")
 }
