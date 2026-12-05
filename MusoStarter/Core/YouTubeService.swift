@@ -35,34 +35,51 @@ final class YouTubeService: YouTubeServing {
     }
 
     func playableTrack(for video: MusicVideo, quality: AudioQualityPreference) async throws -> PlayableTrack {
+        let needsDirectDSP = await MainActor.run {
+            AudioEffectsStore.shared.makeParameters(trackLoudnessDB: nil).isProcessingActive
+        }
+        return try await playableTrack(for: video, quality: quality, preferHLS: !needsDirectDSP)
+    }
+
+    func playableTrack(for video: MusicVideo, quality: AudioQualityPreference, preferHLS: Bool) async throws -> PlayableTrack {
         if SoundCloudInput.isSoundCloudID(video.id) {
             return try await SoundCloudService.shared.playableTrack(for: video, quality: quality)
         }
         let token = await fallbackAccessTokenIfAllowed()
-        // Direct VISIONOS streams honor quality preferences and provide real codec/bitrate metadata.
-        if let direct = try? await InnerTubeAudioResolver.shared.downloadableAudioSource(
-            forVideoID: video.id,
-            quality: quality,
-            accessToken: token
-        ) {
-            try Task.checkCancellation()
-            return playableTrack(video: video, url: direct.url, audioInfo: direct.audioInfo, userAgent: direct.userAgent)
-        }
-        try Task.checkCancellation()
 
-        let youtube = YouTube(videoID: video.id, methods: [.local])
-        // Fallback to YouTubeKit HLS manifest (adaptive segmented streaming).
-        do {
-            if let hls = try await youtube.livestreams.first(where: { $0.streamType == .hls }) {
-                try Task.checkCancellation()
-                let info = AudioStreamMetadata(codec: "HLS", container: "HLS", isOffline: false)
-                return playableTrack(video: video, url: hls.url, audioInfo: info, userAgent: nil)
+        if preferHLS {
+            // Native Apple HLS streams play instantaneously on iOS AVPlayer without googlevideo fMP4 throttling (-12190).
+            if let hls = try await resolveYouTubeHLS(video: video, accessToken: token) {
+                return hls
             }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
             try Task.checkCancellation()
+            if let direct = try? await InnerTubeAudioResolver.shared.downloadableAudioSource(
+                forVideoID: video.id,
+                quality: quality,
+                accessToken: token
+            ) {
+                try Task.checkCancellation()
+                return playableTrack(video: video, url: direct.url, audioInfo: direct.audioInfo, userAgent: direct.userAgent)
+            }
+        } else {
+            // When real-time EQ/DSP is active, try direct progressive M4A first so MTAudioProcessingTap can attach,
+            // falling back immediately to HLS if direct resolution fails.
+            if let direct = try? await InnerTubeAudioResolver.shared.downloadableAudioSource(
+                forVideoID: video.id,
+                quality: quality,
+                accessToken: token
+            ) {
+                try Task.checkCancellation()
+                return playableTrack(video: video, url: direct.url, audioInfo: direct.audioInfo, userAgent: direct.userAgent)
+            }
+            try Task.checkCancellation()
+            if let hls = try await resolveYouTubeHLS(video: video, accessToken: token) {
+                return hls
+            }
         }
+
+        try Task.checkCancellation()
+        let youtube = YouTube(videoID: video.id, methods: [.local])
         let streams = try await youtube.streams.filter { $0.isNativelyPlayable }
         try Task.checkCancellation()
         guard let stream = streams.filterAudioOnly().highestAudioBitrateStream()
@@ -71,6 +88,30 @@ final class YouTubeService: YouTubeServing {
         }
         let info = AudioStreamMetadata(codec: "AAC", container: "M4A", isOffline: false)
         return playableTrack(video: video, url: stream.url, audioInfo: info, userAgent: nil)
+    }
+
+    private func resolveYouTubeHLS(video: MusicVideo, accessToken: String?) async throws -> PlayableTrack? {
+        let youtube = YouTube(videoID: video.id, methods: [.local])
+        do {
+            if let hls = try await youtube.livestreams.first(where: { $0.streamType == .hls }) {
+                try Task.checkCancellation()
+                let info = AudioStreamMetadata(codec: "AAC", container: "HLS", isOffline: false)
+                return playableTrack(video: video, url: hls.url, audioInfo: info, userAgent: nil)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+        }
+
+        if let innerHLS = try? await InnerTubeAudioResolver.shared.hlsAudioSource(
+            forVideoID: video.id,
+            accessToken: accessToken
+        ) {
+            try Task.checkCancellation()
+            return playableTrack(video: video, url: innerHLS.url, audioInfo: innerHLS.audioInfo, userAgent: innerHLS.userAgent)
+        }
+        return nil
     }
 
     func downloadableAudioSource(for video: MusicVideo) async throws -> DownloadableAudioSource {

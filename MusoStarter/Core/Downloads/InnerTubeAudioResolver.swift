@@ -132,6 +132,32 @@ enum InnerTubeAudioParser {
         return nil
     }
 
+    /// Extracts native Apple HLS manifest URL (`.m3u8`) and loudness metadata from an InnerTube player response.
+    nonisolated static func parseHLSSource(from data: Data, userAgent: String) -> DownloadableAudioSource? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let playability = json["playabilityStatus"] as? [String: Any],
+           let status = playability["status"] as? String,
+           status != "OK" {
+            return nil
+        }
+        guard let streaming = json["streamingData"] as? [String: Any],
+              let rawHLS = streaming["hlsManifestUrl"] as? String,
+              let hlsURL = URL(string: rawHLS),
+              DownloadPathSanitizer.validateHTTPS(hlsURL) else {
+            return nil
+        }
+        let playerConfig = json["playerConfig"] as? [String: Any]
+        let audioConfig = playerConfig?["audioConfig"] as? [String: Any]
+        let loudnessDb = (audioConfig?["loudnessDb"] as? NSNumber)?.doubleValue
+        let info = AudioStreamMetadata(
+            codec: "AAC",
+            container: "HLS",
+            isOffline: false,
+            loudnessDb: loudnessDb
+        )
+        return DownloadableAudioSource(url: hlsURL, fileExtension: "m3u8", userAgent: userAgent, audioInfo: info)
+    }
+
     nonisolated private static func selectAudioCandidate<T>(
         from pool: [T],
         quality: AudioQualityPreference,
@@ -258,6 +284,22 @@ actor InnerTubeAudioResolver {
         quality: AudioQualityPreference = .high,
         accessToken: String? = nil
     ) async throws -> DownloadableAudioSource? {
+        try await resolve(forVideoID: videoID, quality: quality, accessToken: accessToken, preferHLS: false)
+    }
+
+    func hlsAudioSource(
+        forVideoID videoID: String,
+        accessToken: String? = nil
+    ) async throws -> DownloadableAudioSource? {
+        try await resolve(forVideoID: videoID, quality: .high, accessToken: accessToken, preferHLS: true)
+    }
+
+    private func resolve(
+        forVideoID videoID: String,
+        quality: AudioQualityPreference,
+        accessToken: String?,
+        preferHLS: Bool
+    ) async throws -> DownloadableAudioSource? {
         guard let safeID = DownloadPathSanitizer.sanitizedTrackID(videoID) else {
             throw DownloadError.invalidTrackID
         }
@@ -273,7 +315,8 @@ actor InnerTubeAudioResolver {
                 visitorData: visitor,
                 region: region,
                 quality: quality,
-                accessToken: nil
+                accessToken: nil,
+                preferHLS: preferHLS
             ) {
                 return source
             }
@@ -289,7 +332,8 @@ actor InnerTubeAudioResolver {
                     visitorData: visitor,
                     region: region,
                     quality: quality,
-                    accessToken: accessToken
+                    accessToken: accessToken,
+                    preferHLS: preferHLS
                 ) {
                     return source
                 }
@@ -327,7 +371,8 @@ actor InnerTubeAudioResolver {
         visitorData: String?,
         region: String,
         quality: AudioQualityPreference,
-        accessToken: String?
+        accessToken: String?,
+        preferHLS: Bool
     ) async throws -> DownloadableAudioSource? {
         guard let url = URL(string: "\(profile.origin)/youtubei/v1/player?prettyPrint=false"),
               DownloadPathSanitizer.validateHTTPS(url) else {
@@ -362,7 +407,7 @@ actor InnerTubeAudioResolver {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = encodedBody
-        request.timeoutInterval = 15
+        request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(profile.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
@@ -388,6 +433,9 @@ actor InnerTubeAudioResolver {
             if cachedVisitorData == nil,
                let freshVisitor = InnerTubeAudioParser.extractResponseVisitorData(from: data) {
                 cachedVisitorData = freshVisitor
+            }
+            if preferHLS {
+                return InnerTubeAudioParser.parseHLSSource(from: data, userAgent: profile.userAgent)
             }
             return InnerTubeAudioParser.parseDownloadableSource(
                 from: data,

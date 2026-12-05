@@ -51,6 +51,7 @@ protocol YouTubeServing {
     func video(for input: String) async throws -> MusicVideo
     func playableTrack(for video: MusicVideo) async throws -> PlayableTrack
     func playableTrack(for video: MusicVideo, quality: AudioQualityPreference) async throws -> PlayableTrack
+    func playableTrack(for video: MusicVideo, quality: AudioQualityPreference, preferHLS: Bool) async throws -> PlayableTrack
     func downloadableAudioSource(for video: MusicVideo) async throws -> DownloadableAudioSource
     func downloadableAudioSource(for video: MusicVideo, quality: AudioQualityPreference) async throws -> DownloadableAudioSource
 }
@@ -58,6 +59,9 @@ protocol YouTubeServing {
 extension YouTubeServing {
     func playableTrack(for video: MusicVideo, quality: AudioQualityPreference) async throws -> PlayableTrack {
         try await playableTrack(for: video)
+    }
+    func playableTrack(for video: MusicVideo, quality: AudioQualityPreference, preferHLS: Bool) async throws -> PlayableTrack {
+        try await playableTrack(for: video, quality: quality)
     }
     func downloadableAudioSource(for video: MusicVideo) async throws -> DownloadableAudioSource {
         throw DownloadError.noDownloadableStream

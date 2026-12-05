@@ -286,8 +286,9 @@ actor SoundCloudService {
             fullTracks.append((parsed.id, parsed.title, parsed.artist, parsed.artworkURL))
         }
 
+        let snapshot = fullTracks
         return await MainActor.run {
-            fullTracks.map {
+            snapshot.map {
                 MusicVideo(id: $0.id, title: $0.title, channelTitle: $0.artist, thumbnailURL: $0.artworkURL)
             }
         }
@@ -330,8 +331,9 @@ actor SoundCloudService {
             cachedTranscodings[parsed.id] = transcodings
             results.append((parsed.id, parsed.title, parsed.artist, parsed.artworkURL))
         }
+        let snapshot = results
         return await MainActor.run {
-            results.map {
+            snapshot.map {
                 MusicVideo(id: $0.id, title: $0.title, channelTitle: $0.artist, thumbnailURL: $0.artworkURL)
             }
         }

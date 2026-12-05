@@ -48,6 +48,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
     private var sessionObservers: [NSObjectProtocol] = []
     private var artworkTask: Task<Void, Never>?
     private var audioInfoTask: Task<Void, Never>?
+    private var readinessWatchdogTask: Task<Void, Never>?
     private var artwork: MPMediaItemArtwork?
     private var loadID = UUID()
     private var resumeAfterInterruption = false
@@ -97,6 +98,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             AudioEffectsEngine.shared.updateParameters(params)
             if let self {
                 AudioEffectsEngine.shared.setHeadTrackingActive(self.effectsStore.spatialAudioEnabled && self.effectsStore.headTrackingEnabled)
+                self.syncAudioMixForCurrentItemIfNeeded()
             }
         }
 
@@ -324,7 +326,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         resetCrossfadeState()
         player.pause(); isPlaying = false
         player.replaceCurrentItem(with: nil); currentTrack = nil; activeAudioInfo = nil
-        artworkTask?.cancel(); artwork = nil; audioInfoTask?.cancel(); loadID = UUID()
+        artworkTask?.cancel(); artwork = nil; audioInfoTask?.cancel(); readinessWatchdogTask?.cancel(); loadID = UUID()
         timeline.update(elapsedTime: 0, duration: 0); errorMessage = nil
     }
 
@@ -351,6 +353,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
     }
 
     func pause() {
+        readinessWatchdogTask?.cancel()
         player.pause()
         isPlaying = false
         resetCrossfadeState()
@@ -500,7 +503,12 @@ final class AVPlayerService: PlayerService, ObservableObject {
         activeAudioInfo = localAudioInfoLookup?(entry.video.id)
     }
 
-    private func loadCurrentAndPlay(resumeFromSession: Bool, explicitResumeTime: Double? = nil, isRecovery: Bool = false) {
+    private func loadCurrentAndPlay(
+        resumeFromSession: Bool,
+        explicitResumeTime: Double? = nil,
+        isRecovery: Bool = false,
+        forceHLS: Bool = false
+    ) {
         guard let entry = queueStore.current else { return }
         if !isRecovery {
             streamRecoveryAttempts = 0
@@ -532,6 +540,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         }
 
         preparation?.cancel()
+        readinessWatchdogTask?.cancel()
         let request = UUID(); preparationID = request
         player.pause(); player.replaceCurrentItem(with: nil); currentTrack = nil
         awaitingInitialSeek = false
@@ -565,6 +574,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         }
 
         let requestedQuality = preferences.streamingQuality
+        let preferHLS = forceHLS || !effectsStore.makeParameters(trackLoudnessDB: nil).isProcessingActive
         preparation = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -574,7 +584,11 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 }
             }
             do {
-                let track = try await self.resolver.playableTrack(for: entry.video, quality: requestedQuality)
+                let track = try await self.resolver.playableTrack(
+                    for: entry.video,
+                    quality: requestedQuality,
+                    preferHLS: preferHLS
+                )
                 guard !Task.isCancelled, self.preparationID == request, self.queueStore.current?.id == entry.id else { return }
                 self.isPlayingOffline = track.streamURL.isFileURL
                 self.install(track, resumeAt: targetResumeTime, preservedDuration: preservedDuration)
@@ -590,6 +604,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
     private func install(_ track: PlayableTrack, resumeAt targetTime: Double? = nil, preservedDuration: Double = 0) {
         errorMessage = nil
         player.pause()
+        readinessWatchdogTask?.cancel()
         let shouldSeekOnReady = (targetTime ?? 0) > 0
         awaitingInitialSeek = shouldSeekOnReady
         pendingResumeTime = shouldSeekOnReady ? targetTime : nil
@@ -603,7 +618,9 @@ final class AVPlayerService: PlayerService, ObservableObject {
         activeAudioInfo = track.audioInfo
 
         let asset: AVURLAsset
-        if !track.streamURL.isFileURL, let userAgent = track.userAgent, !userAgent.isEmpty {
+        if !track.streamURL.isFileURL,
+           track.audioInfo?.container != "HLS",
+           let userAgent = track.userAgent, !userAgent.isEmpty {
             asset = AVURLAsset(url: track.streamURL, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": userAgent]])
         } else {
             asset = AVURLAsset(url: track.streamURL)
@@ -611,6 +628,16 @@ final class AVPlayerService: PlayerService, ObservableObject {
 
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = preferences.varispeedEnabled ? .varispeed : .timeDomain
+        if !track.streamURL.isFileURL {
+            switch preferences.streamingQuality {
+            case .low:
+                item.preferredPeakBitRate = 64_000
+            case .standard:
+                item.preferredPeakBitRate = 160_000
+            case .high:
+                item.preferredPeakBitRate = 0
+            }
+        }
         player.defaultRate = preferences.playbackRate
 
         if pendingCrossfadeIn && preferences.crossfadeDuration.seconds > 0 {
@@ -624,6 +651,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         applyEffectiveVolume()
 
         player.replaceCurrentItem(with: item)
+        let currentGeneration = loadID
         itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             let status = item.status
             let error = item.error
@@ -632,13 +660,27 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 guard let self, self.player.currentItem === item else { return }
                 switch status {
                 case .readyToPlay:
+                    self.readinessWatchdogTask?.cancel()
                     self.applyPendingSeekIfNeeded(for: track.id, itemDuration: itemDuration)
                 case .failed:
+                    self.readinessWatchdogTask?.cancel()
                     self.awaitingInitialSeek = false
                     self.handlePlaybackFailure(error)
                 default:
                     break
                 }
+            }
+        }
+        if !track.streamURL.isFileURL {
+            // If a remote stream hangs without becoming ready (e.g. throttled fMP4), recover quickly via HLS.
+            readinessWatchdogTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, let self,
+                      self.loadID == currentGeneration,
+                      self.player.currentItem === item,
+                      item.status == .unknown,
+                      self.isPlaying else { return }
+                self.handlePlaybackFailure(nil)
             }
         }
         loadArtwork(for: track, generation: loadID)
@@ -655,7 +697,8 @@ final class AVPlayerService: PlayerService, ObservableObject {
     }
 
     private func handlePlaybackFailure(_ error: Error?) {
-        // Automatic mid-song recovery for expiring / 403 remote streams.
+        readinessWatchdogTask?.cancel()
+        // Automatic recovery for expiring / 403 / -12190 remote streams, immediately switching to HLS on retry.
         if let entry = queueStore.current,
            !isPlayingOffline,
            entry.localURL == nil,
@@ -664,7 +707,12 @@ final class AVPlayerService: PlayerService, ObservableObject {
             streamRecoveryAttempts += 1
             isRecoveringStream = true
             errorMessage = nil
-            loadCurrentAndPlay(resumeFromSession: false, explicitResumeTime: resumeAt, isRecovery: true)
+            loadCurrentAndPlay(
+                resumeFromSession: false,
+                explicitResumeTime: resumeAt,
+                isRecovery: true,
+                forceHLS: true
+            )
             return
         }
         isRecoveringStream = false
@@ -825,7 +873,34 @@ final class AVPlayerService: PlayerService, ObservableObject {
         }
     }
 
-    // MARK: - Audio Metadata Inspection
+    // MARK: - Audio Metadata Inspection & Conditional DSP Tap
+
+    private func syncAudioMixForCurrentItemIfNeeded() {
+        guard let item = player.currentItem,
+              let asset = item.asset as? AVURLAsset else { return }
+        let isHLS = activeAudioInfo?.container == "HLS" && !isPlayingOffline
+        let dspActive = effectsStore.makeParameters(trackLoudnessDB: activeAudioInfo?.loudnessDb).isProcessingActive
+
+        if !dspActive {
+            if item.audioMix != nil {
+                item.audioMix = nil
+            }
+            return
+        }
+        guard !isHLS, item.audioMix == nil else { return }
+        let generation = loadID
+        Task { [weak self] in
+            guard let tracks = try? await asset.loadTracks(withMediaType: .audio),
+                  let audioTrack = tracks.first,
+                  let mix = AudioEffectsEngine.shared.makeAudioMix(for: audioTrack) else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.loadID == generation, self.player.currentItem === item else { return }
+                if self.effectsStore.makeParameters(trackLoudnessDB: self.activeAudioInfo?.loudnessDb).isProcessingActive {
+                    item.audioMix = mix
+                }
+            }
+        }
+    }
 
     private func inspectAudioMetadata(
         for asset: AVURLAsset,
@@ -834,8 +909,10 @@ final class AVPlayerService: PlayerService, ObservableObject {
         isOffline: Bool,
         generation: UUID
     ) {
-        let shouldAttachDSP = existing?.container != "HLS"
-        let needsMetadataEnrichment = existing == nil || existing?.sampleRateHz == nil || existing?.bitrateKbps == nil
+        let isHLS = existing?.container == "HLS" && !isOffline
+        let dspActive = effectsStore.makeParameters(trackLoudnessDB: existing?.loudnessDb).isProcessingActive
+        let shouldAttachDSP = !isHLS && dspActive
+        let needsMetadataEnrichment = !isHLS && (existing == nil || existing?.sampleRateHz == nil || existing?.bitrateKbps == nil)
         guard shouldAttachDSP || needsMetadataEnrichment else { return }
 
         audioInfoTask = Task { [weak self] in
