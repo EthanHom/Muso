@@ -1,151 +1,536 @@
+import Foundation
 import SwiftUI
 
 struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showsLyrics = false
+    @State private var showsSleepTimer = false
+    @State private var showsSpeedSheet = false
+    @State private var showsQueues = false
+    @State private var showsSaveQueueAlert = false
+    @State private var saveQueueName = ""
+    @State private var saveQueueNotice: String?
     @State private var queueEditMode: EditMode = .inactive
+    @State private var isBulkSelecting = false
+    @State private var selectedQueueIDs: Set<UUID> = []
+
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: AVPlayerService
     @ObservedObject var downloads: DownloadManager
+    @ObservedObject var appearance: AppearanceStore
     @ObservedObject private var timeline: PlaybackTimeline
+    @ObservedObject private var sleepTimer: SleepTimerController
+    @ObservedObject private var preferences: AudioPreferencesStore
 
-    init(player: AVPlayerService, library: LibraryStore, downloads: DownloadManager) {
+    init(
+        player: AVPlayerService,
+        library: LibraryStore,
+        downloads: DownloadManager,
+        appearance: AppearanceStore
+    ) {
         self.library = library
         self.player = player
         self.downloads = downloads
+        self.appearance = appearance
         self.timeline = player.timeline
+        self.sleepTimer = player.sleepTimer
+        self.preferences = player.preferences
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                if let entry = player.queueStore.current {
-                    VStack(spacing: 22) {
-                        MusicArtwork(url: entry.video.thumbnailURL, localURL: downloads.localArtworkURL(for: entry.video.id))
-                            .frame(maxWidth: 360)
-                            .frame(maxWidth: .infinity)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(entry.video.title).font(.title2.bold()).lineLimit(3)
-                            HStack(spacing: 8) {
-                                ArtistName(video: entry.video).lineLimit(2).foregroundStyle(.secondary)
-                                if player.isPlayingOffline || downloads.isDownloaded(entry.video.id) {
-                                    Label("Offline", systemImage: "arrow.down.circle.fill")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(HomePalette.coral)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(HomePalette.coral.opacity(0.14), in: Capsule())
+            ZStack(alignment: .bottom) {
+                DynamicArtworkBackground(
+                    url: player.queueStore.current?.video.thumbnailURL,
+                    localURL: player.queueStore.current.flatMap { downloads.localArtworkURL(for: $0.video.id) },
+                    pureBlack: appearance.pureBlackDarkMode,
+                    enabled: appearance.dynamicPlayerBackground
+                )
+
+                List {
+                    if let entry = player.queueStore.current {
+                        VStack(spacing: 20) {
+                            MusicArtwork(url: entry.video.thumbnailURL, localURL: downloads.localArtworkURL(for: entry.video.id))
+                                .frame(maxWidth: 340)
+                                .frame(maxWidth: .infinity)
+                                .shadow(color: .black.opacity(0.22), radius: 18, y: 10)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(entry.video.title).font(.title2.bold()).lineLimit(3)
+                                HStack(spacing: 8) {
+                                    ArtistName(video: entry.video).lineLimit(2).foregroundStyle(.secondary)
+                                    if player.isPlayingOffline || downloads.isDownloaded(entry.video.id) {
+                                        Label("Offline", systemImage: "arrow.down.circle.fill")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(HomePalette.coral)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(HomePalette.coral.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    if let audioSummary = player.activeAudioInfo?.formattedSummary, !audioSummary.isEmpty {
+                                        Text(audioSummary)
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(Color(.tertiarySystemFill), in: Capsule())
+                                    }
+                                    if let sleepLabel = sleepTimer.statusLabel {
+                                        Button { showsSleepTimer = true } label: {
+                                            Label(sleepLabel, systemImage: "moon.zzz.fill")
+                                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                                .foregroundStyle(HomePalette.coral)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(HomePalette.coral.opacity(0.14), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+
+                            if player.isRecoveringStream {
+                                ProgressView("Reconnecting stream…")
+                                    .font(.footnote)
+                            } else if player.isPreparing {
+                                ProgressView("Preparing audio…")
+                            }
+                            if let error = player.errorMessage {
+                                Text(error).font(.footnote).foregroundStyle(.red)
+                                Button("Retry playback") { player.playEntry(entry.id) }
+                            }
+                            if case .failed(let downloadError) = downloads.state(for: entry.video.id) {
+                                Text(downloadError).font(.footnote).foregroundStyle(.red)
+                            }
+                            if let saveQueueNotice {
+                                Text(saveQueueNotice).font(.footnote).foregroundStyle(HomePalette.coral)
+                            }
+
+                            VStack {
+                                Slider(value: Binding(get: { min(timeline.elapsedTime, max(1, timeline.duration)) }, set: { player.seek(to: $0) }), in: 0...max(1, timeline.duration))
+                                    .disabled(timeline.duration <= 0 || player.isPreparing).accessibilityLabel("Playback position")
+                                HStack { Text(timeLabel(timeline.elapsedTime)); Spacer(); Text(timeline.duration > 0 ? timeLabel(timeline.duration) : "--:--") }
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+
+                            // Transport controls: Shuffle, Previous, Play/Pause, Next, Repeat
+                            MusoGlassGroup(enabled: appearance.liquidGlassEnabled, spacing: 14) {
+                                HStack(spacing: 18) {
+                                    Button { player.toggleShuffle() } label: {
+                                        Image(systemName: "shuffle")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(player.queueStore.isShuffled ? HomePalette.coral : .secondary)
+                                            .frame(width: 40, height: 40)
+                                            .musoGlass(
+                                                enabled: appearance.liquidGlassEnabled,
+                                                in: Circle(),
+                                                tint: player.queueStore.isShuffled ? HomePalette.coral.opacity(0.25) : nil,
+                                                interactive: true,
+                                                fallback: player.queueStore.isShuffled ? HomePalette.coral.opacity(0.14) : Color(.tertiarySystemFill)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(player.queueStore.isShuffled ? "Shuffle on" : "Shuffle off")
+
+                                    Button { player.previous() } label: {
+                                        Image(systemName: "backward.end.fill")
+                                            .font(.title3)
+                                            .frame(width: 48, height: 48)
+                                            .musoGlass(
+                                                enabled: appearance.liquidGlassEnabled,
+                                                in: Circle(),
+                                                interactive: true,
+                                                fallback: Color(.tertiarySystemFill)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Previous track")
+
+                                    Button { if player.isPlaying { player.pause() } else { player.play() } } label: {
+                                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                            .font(.title2)
+                                            .frame(width: 68, height: 68)
+                                            .foregroundStyle(.white)
+                                            .musoGlass(
+                                                enabled: appearance.liquidGlassEnabled,
+                                                in: Circle(),
+                                                tint: HomePalette.coral,
+                                                interactive: true,
+                                                fallback: HomePalette.coral
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+
+                                    Button { player.next() } label: {
+                                        Image(systemName: "forward.end.fill")
+                                            .font(.title3)
+                                            .frame(width: 48, height: 48)
+                                            .musoGlass(
+                                                enabled: appearance.liquidGlassEnabled,
+                                                in: Circle(),
+                                                interactive: true,
+                                                fallback: Color(.tertiarySystemFill)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!player.queueStore.hasNextEffective && (!player.queueStore.autoplay || player.isPreparing))
+                                    .accessibilityLabel("Next track")
+
+                                    Button { player.cycleRepeatMode() } label: {
+                                        Image(systemName: player.queueStore.repeatMode.symbolName)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(player.queueStore.repeatMode == .off ? .secondary : HomePalette.coral)
+                                            .frame(width: 40, height: 40)
+                                            .musoGlass(
+                                                enabled: appearance.liquidGlassEnabled,
+                                                in: Circle(),
+                                                tint: player.queueStore.repeatMode != .off ? HomePalette.coral.opacity(0.25) : nil,
+                                                interactive: true,
+                                                fallback: player.queueStore.repeatMode != .off ? HomePalette.coral.opacity(0.14) : Color(.tertiarySystemFill)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(player.queueStore.repeatMode.label)
                                 }
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        if player.isPreparing { ProgressView("Preparing audio…") }
-                        if let error = player.errorMessage {
-                            Text(error).font(.footnote).foregroundStyle(.red)
-                            Button("Retry playback") { player.playEntry(entry.id) }
-                        }
-                        if case .failed(let downloadError) = downloads.state(for: entry.video.id) {
-                            Text(downloadError).font(.footnote).foregroundStyle(.red)
-                        }
-                        VStack {
-                            Slider(value: Binding(get: { min(timeline.elapsedTime, max(1, timeline.duration)) }, set: { player.seek(to: $0) }), in: 0...max(1, timeline.duration))
-                                .disabled(timeline.duration <= 0 || player.isPreparing).accessibilityLabel("Playback position")
-                            HStack { Text(timeLabel(timeline.elapsedTime)); Spacer(); Text(timeline.duration > 0 ? timeLabel(timeline.duration) : "--:--") }
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 40) {
-                            Button { player.previous() } label: { Image(systemName: "backward.end.fill") }.accessibilityLabel("Previous track")
-                            Button { if player.isPlaying { player.pause() } else { player.play() } } label: {
-                                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                    .frame(width: 68, height: 68).foregroundStyle(.white).background(HomePalette.coral, in: Circle())
-                            }.accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-                            Button { player.next() } label: { Image(systemName: "forward.end.fill") }
-                                .disabled(!player.queueStore.hasNext && (!player.queueStore.autoplay || player.isPreparing)).accessibilityLabel("Next track")
-                        }.font(.title2).buttonStyle(.plain)
-                        HStack(spacing: 14) {
-                            AddToPlaylistMenu(library: library, track: entry.video, showsTitle: true)
-                            DownloadActionButton(video: entry.video, downloads: downloads, showsTitle: true)
-                                .font(.subheadline)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                            Button { showsLyrics = true } label: {
-                                Label("Lyrics", systemImage: "text.quote")
+
+                            // Action controls: Playlist, Download, Lyrics, Speed, Sleep Timer, Queues
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                MusoGlassGroup(enabled: appearance.liquidGlassEnabled, spacing: 10) {
+                                    HStack(spacing: 10) {
+                                        AddToPlaylistMenu(library: library, track: entry.video, showsTitle: true)
+                                            .musoGlass(
+                                                enabled: appearance.liquidGlassEnabled,
+                                                in: Capsule(),
+                                                interactive: true,
+                                                fallback: Color(.tertiarySystemFill)
+                                            )
+
+                                        DownloadActionButton(video: entry.video, downloads: downloads, showsTitle: true)
+                                            .font(.subheadline)
+                                            .padding(.horizontal, 12)
+                                            .frame(minHeight: 44)
+                                            .musoGlass(
+                                                enabled: appearance.liquidGlassEnabled,
+                                                in: Capsule(),
+                                                interactive: true,
+                                                fallback: Color(.tertiarySystemFill)
+                                            )
+
+                                        Button { showsLyrics = true } label: {
+                                            Label("Lyrics", systemImage: "text.quote")
+                                                .font(.subheadline)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .musoGlass(
+                                            enabled: appearance.liquidGlassEnabled,
+                                            in: Capsule(),
+                                            interactive: true,
+                                            fallback: Color(.tertiarySystemFill)
+                                        )
+                                        .accessibilityHint("Opens lyrics for the current track")
+
+                                        Button { showsSpeedSheet = true } label: {
+                                            Label(String(format: "%.2gx", preferences.playbackRate), systemImage: "gauge.with.needle")
+                                                .font(.subheadline.monospacedDigit())
+                                                .foregroundStyle(abs(preferences.playbackRate - 1.0) > 0.005 || preferences.varispeedEnabled ? HomePalette.coral : .primary)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .musoGlass(
+                                            enabled: appearance.liquidGlassEnabled,
+                                            in: Capsule(),
+                                            interactive: true,
+                                            fallback: Color(.tertiarySystemFill)
+                                        )
+                                        .accessibilityLabel("Playback speed and pitch")
+
+                                        Button { showsSleepTimer = true } label: {
+                                            Label(sleepTimer.statusLabel ?? "Sleep", systemImage: sleepTimer.isActive ? "moon.zzz.fill" : "moon")
+                                                .font(.subheadline)
+                                                .foregroundStyle(sleepTimer.isActive ? HomePalette.coral : .primary)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .musoGlass(
+                                            enabled: appearance.liquidGlassEnabled,
+                                            in: Capsule(),
+                                            interactive: true,
+                                            fallback: Color(.tertiarySystemFill)
+                                        )
+                                        .accessibilityLabel("Sleep timer")
+
+                                        Button { showsQueues = true } label: {
+                                            Label(player.queueStore.activeQueueName, systemImage: "rectangle.stack")
+                                                .font(.subheadline)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .musoGlass(
+                                            enabled: appearance.liquidGlassEnabled,
+                                            in: Capsule(),
+                                            interactive: true,
+                                            fallback: Color(.tertiarySystemFill)
+                                        )
+                                        .accessibilityLabel("Switch saved queues")
+                                    }
+                                    .padding(.vertical, 2)
+                                }
                             }
-                            .buttonStyle(.bordered)
-                            .accessibilityHint("Opens lyrics for the current track")
                         }
-                    }.frame(maxWidth: 560).frame(maxWidth: .infinity).padding(20)
-                        .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
-                    queue
-                } else {
-                    ContentUnavailableView("Nothing queued", systemImage: "music.note.list", description: Text("Play a mix from Home or choose a song in Search."))
-                }
-            }.environment(\.editMode, $queueEditMode).listStyle(.plain).scrollContentBackground(.hidden).background(HomePalette.paper).navigationTitle("Now Playing").navigationBarTitleDisplayMode(.inline)
-                .sheet(isPresented: $showsLyrics) {
-                    if let entry = player.queueStore.current {
-                        LyricsView(video: entry.video, timeline: timeline)
-                            .id(entry.video.id)
-                            .presentationDetents([.medium, .large])
-                            .presentationDragIndicator(.visible)
+                        .frame(maxWidth: 560)
+                        .frame(maxWidth: .infinity)
+                        .padding(20)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+
+                        queue
                     } else {
-                        ContentUnavailableView("Nothing playing", systemImage: "music.note")
+                        ContentUnavailableView("Nothing queued", systemImage: "music.note.list", description: Text("Play a mix from Home or choose a song in Search."))
+                            .listRowBackground(Color.clear)
                     }
                 }
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { dismiss() } label: { Image(systemName: "chevron.down") }
-                            .accessibilityLabel("Minimize player")
+                .environment(\.editMode, $queueEditMode)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+
+                if let removed = player.queueStore.lastRemoved {
+                    HStack(spacing: 12) {
+                        Text("Removed \"\(removed.entry.video.title)\"")
+                            .font(.subheadline)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button("Undo") {
+                            withAnimation { _ = player.queueStore.undoLastRemove() }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HomePalette.coral)
+                        Button {
+                            withAnimation { player.queueStore.dismissUndo() }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss undo")
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .musoGlass(
+                        enabled: appearance.liquidGlassEnabled,
+                        in: Capsule(),
+                        interactive: true,
+                        fallback: Color(.secondarySystemBackground)
+                    )
+                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+            }
+            .navigationTitle("Now Playing")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showsLyrics) {
+                if let entry = player.queueStore.current {
+                    LyricsView(video: entry.video, timeline: timeline, pureBlackDarkMode: appearance.pureBlackDarkMode)
+                        .id(entry.video.id)
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                } else {
+                    ContentUnavailableView("Nothing playing", systemImage: "music.note")
+                }
+            }
+            .sheet(isPresented: $showsSleepTimer) {
+                SleepTimerSheet(sleepTimer: sleepTimer)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showsSpeedSheet) {
+                PlaybackSpeedSheet(preferences: preferences, activeAudioInfo: player.activeAudioInfo)
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showsQueues) {
+                MultiQueueSheet(player: player, library: library)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .alert("Save Queue as Playlist", isPresented: $showsSaveQueueAlert) {
+                TextField("Playlist name", text: $saveQueueName)
+                Button("Save") { saveQueueAsPlaylist() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Creates a library playlist with all \(player.queueStore.entries.count) songs in this queue.")
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: { Image(systemName: "chevron.down") }
+                        .accessibilityLabel("Minimize player")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showsQueues = true } label: { Image(systemName: "rectangle.stack") }
+                        .accessibilityLabel("Manage queues")
+                }
+            }
         }
     }
+
+    private var upcomingEntries: [QueueEntry] {
+        Array(player.queueStore.entries.dropFirst(player.queueStore.index + 1))
+    }
+
     private var queue: some View {
         Section {
             Toggle("Autoplay", isOn: Binding(get: { player.queueStore.autoplay }, set: { player.queueStore.autoplay = $0 }))
                 .listRowBackground(Color.clear)
-            ForEach(Array(player.queueStore.entries.dropFirst(player.queueStore.index + 1))) { entry in
-                HStack(spacing: 8) {
-                    Button { player.playEntry(entry.id) } label: {
+
+            if isBulkSelecting {
+                HStack {
+                    Text("\(selectedQueueIDs.count) selected")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Remove Selected", role: .destructive) {
+                        player.queueStore.remove(ids: selectedQueueIDs)
+                        selectedQueueIDs.removeAll()
+                        isBulkSelecting = false
+                    }
+                    .disabled(selectedQueueIDs.isEmpty)
+                }
+                .listRowBackground(Color.clear)
+            }
+
+            ForEach(upcomingEntries) { entry in
+                HStack(spacing: 10) {
+                    if isBulkSelecting {
+                        Button {
+                            if selectedQueueIDs.contains(entry.id) {
+                                selectedQueueIDs.remove(entry.id)
+                            } else {
+                                selectedQueueIDs.insert(entry.id)
+                            }
+                        } label: {
+                            Image(systemName: selectedQueueIDs.contains(entry.id) ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(selectedQueueIDs.contains(entry.id) ? HomePalette.coral : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        if isBulkSelecting {
+                            if selectedQueueIDs.contains(entry.id) {
+                                selectedQueueIDs.remove(entry.id)
+                            } else {
+                                selectedQueueIDs.insert(entry.id)
+                            }
+                        } else {
+                            player.playEntry(entry.id)
+                        }
+                    } label: {
                         MusicVideoRow(
                             video: entry.video,
                             localArtworkURL: downloads.localArtworkURL(for: entry.video.id),
                             isDownloaded: downloads.isDownloaded(entry.video.id)
                         )
                     }
-                        .buttonStyle(.plain)
-                        .disabled(queueEditMode.isEditing)
+                    .buttonStyle(.plain)
+                    .disabled(queueEditMode.isEditing)
+
                     Spacer(minLength: 0)
-                    if !queueEditMode.isEditing {
+                    if !queueEditMode.isEditing && !isBulkSelecting {
                         QueueOptionsButton(entry: entry, queue: player.queueStore, library: library)
                     }
                 }
                 .listRowBackground(Color.clear)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button("Remove", role: .destructive) { player.queueStore.remove(entry.id) }
+                    if !isBulkSelecting {
+                        Button("Remove", role: .destructive) {
+                            withAnimation { player.queueStore.remove(entry.id) }
+                        }
+                    }
                 }
             }
             .onMove { offsets, destination in
                 player.queueStore.moveUpcoming(from: offsets, to: destination)
             }
+
             if !player.queueStore.hasNext {
                 Text(player.queueStore.autoplay ? "More songs will be added after this track." : "This is the last track.")
                     .font(.subheadline).foregroundStyle(.secondary)
                     .listRowBackground(Color.clear)
             }
         } header: {
-            HStack {
+            HStack(spacing: 12) {
                 Text("Up next").font(.title2.bold())
                 Spacer()
+                Button {
+                    saveQueueName = player.queueStore.activeQueueName
+                    showsSaveQueueAlert = true
+                } label: {
+                    Image(systemName: "text.badge.plus")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .disabled(player.queueStore.entries.isEmpty)
+                .accessibilityLabel("Save queue as playlist")
+
+                if !upcomingEntries.isEmpty {
+                    Button(isBulkSelecting ? "Cancel" : "Select") {
+                        withAnimation {
+                            if isBulkSelecting {
+                                isBulkSelecting = false
+                                selectedQueueIDs.removeAll()
+                            } else {
+                                queueEditMode = .inactive
+                                isBulkSelecting = true
+                            }
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                }
+
                 Button(queueEditMode.isEditing ? "Done" : "Reorder") {
-                    withAnimation { queueEditMode = queueEditMode.isEditing ? .inactive : .active }
+                    withAnimation {
+                        isBulkSelecting = false
+                        selectedQueueIDs.removeAll()
+                        queueEditMode = queueEditMode.isEditing ? .inactive : .active
+                    }
                 }
                 .font(.subheadline.weight(.semibold))
-                .disabled(!queueEditMode.isEditing && player.queueStore.entries.count - player.queueStore.index < 3)
+                .disabled(!queueEditMode.isEditing && upcomingEntries.count < 2)
                 .accessibilityLabel(queueEditMode.isEditing ? "Finish reordering queue" : "Reorder queue")
             }.textCase(nil)
         } footer: {
-            Text("Tap Reorder, then drag the handles to move songs. Tap Done to return to swipe-to-remove.")
+            Text("Swipe left to remove with Undo, tap Select for bulk removal, or tap Reorder to drag tracks.")
         }
     }
+
+    private func saveQueueAsPlaylist() {
+        let base = saveQueueName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty else { return }
+        var name = base
+        var suffix = 2
+        var created = library.createPlaylist(name)
+        while created == nil && suffix < 50 {
+            name = "\(base) \(suffix)"
+            created = library.createPlaylist(name)
+            suffix += 1
+        }
+        guard let playlist = created else { return }
+        library.setTracks(player.queueStore.entries.map(\.video), for: playlist.id)
+        saveQueueNotice = "Saved \(player.queueStore.entries.count) songs to \"\(playlist.name)\"."
+    }
+
     private func timeLabel(_ seconds: Double) -> String {
         let value = Int(max(0, seconds)); return String(format: "%d:%02d", value / 60, value % 60)
     }

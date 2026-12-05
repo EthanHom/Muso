@@ -17,11 +17,15 @@ struct MainTabView: View {
     init() {
         let auth = GoogleAuthStore()
         let history = ListeningHistoryStore()
-        let provider = SDKMusicProvider(accessToken: { try await auth.accessToken() })
+        let accessTokenProvider: () async throws -> String? = { try await auth.accessToken() }
+        let youtubeService = YouTubeService(accessTokenProvider: accessTokenProvider)
+        DownloadManager.shared.configureResolver(youtubeService)
+        let provider = SDKMusicProvider(accessToken: accessTokenProvider)
         let discovery = YouTubeDiscoveryService(provider: provider)
-        let player = AVPlayerService()
+        let player = AVPlayerService(resolver: youtubeService)
         player.onPlayed = { history.record($0) }
         player.localAudioLookup = { DownloadManager.shared.localAudioURL(for: $0) }
+        player.localAudioInfoLookup = { DownloadManager.shared.localAudioInfo(for: $0) }
         player.localArtworkLookup = { DownloadManager.shared.localArtworkURL(for: $0) }
         player.autoplaySource = { [weak player] seed, excluded in
             let prior = player?.queueStore.radioExclusions ?? []
@@ -31,7 +35,7 @@ struct MainTabView: View {
         _history = StateObject(wrappedValue: history)
         _player = StateObject(wrappedValue: player)
         _home = StateObject(wrappedValue: HomeViewModel(discovery: discovery))
-        _search = StateObject(wrappedValue: SearchViewModel(service: YouTubeService(), searchService: YouTubeSearchService(provider: provider)))
+        _search = StateObject(wrappedValue: SearchViewModel(service: youtubeService, searchService: YouTubeSearchService(provider: provider)))
     }
 
     private func playPlaylistURL(_ url: URL) {
@@ -65,7 +69,7 @@ struct MainTabView: View {
             MiniPlayerView(player: player, downloads: downloads) { showsPlayer = true }
         }
         .sheet(isPresented: $showsPlayer) {
-            NowPlayingView(player: player, library: library, downloads: downloads)
+            NowPlayingView(player: player, library: library, downloads: downloads, appearance: appearance)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)

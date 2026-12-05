@@ -1,11 +1,68 @@
 import Foundation
 import Combine
 
+enum RepeatMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case off
+    case all
+    case one
+
+    var next: RepeatMode {
+        switch self {
+        case .off: return .all
+        case .all: return .one
+        case .one: return .off
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .off, .all: return "repeat"
+        case .one: return "repeat.1"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .off: return "Repeat off"
+        case .all: return "Repeat queue"
+        case .one: return "Repeat song"
+        }
+    }
+}
+
 struct QueueEntry: Identifiable, Codable, Equatable {
     let id: UUID
     let video: MusicVideo
     let localURL: URL?
-    init(video: MusicVideo, localURL: URL? = nil) { id = UUID(); self.video = video; self.localURL = localURL }
+    let albumID: String?
+
+    init(video: MusicVideo, localURL: URL? = nil, albumID: String? = nil) {
+        self.id = UUID()
+        self.video = video
+        self.localURL = localURL
+        self.albumID = albumID
+    }
+}
+
+struct RemovedQueueEntry: Equatable {
+    let entry: QueueEntry
+    let position: Int
+}
+
+struct SavedQueue: Identifiable, Codable, Equatable {
+    let id: UUID
+    var name: String
+    var entries: [QueueEntry]
+    var index: Int
+    var autoplay: Bool
+    var repeatMode: RepeatMode
+    var isShuffled: Bool
+    var unshuffledEntries: [QueueEntry]
+    var savedPosition: Double
+    var savedDuration: Double
+    var savedTrackID: String?
+    var preservesCollectionOrder: Bool
+    var updatedAt: Date
 }
 
 @MainActor
@@ -13,48 +70,95 @@ final class PlaybackQueueStore: ObservableObject {
     @Published private(set) var entries: [QueueEntry] = []
     @Published private(set) var index = 0
     @Published var autoplay: Bool = true { didSet { save() } }
+    @Published var repeatMode: RepeatMode = .off { didSet { save() } }
+    @Published private(set) var isShuffled: Bool = false
+    @Published private(set) var lastRemoved: RemovedQueueEntry?
+    @Published private(set) var savedQueues: [SavedQueue] = []
+    @Published private(set) var activeQueueID: UUID = UUID()
+
     private(set) var savedPosition: Double = 0
     private(set) var savedDuration: Double = 0
     private(set) var savedTrackID: String?
+    private var unshuffledEntries: [QueueEntry] = []
     private var preservesCollectionOrder = false
     private var radioHistory: [MusicVideo] = []
     var radioExclusions: [MusicVideo] { radioHistory + entries.map(\.video) }
     private let defaults: UserDefaults
     private var key = "muso.queue.guest"
+
     var current: QueueEntry? { entries.indices.contains(index) ? entries[index] : nil }
     var hasNext: Bool { index + 1 < entries.count }
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults; restore() }
-    func switchAccount(_ userID: String?) { key = "muso.queue." + (userID ?? "guest"); restore() }
+    var hasNextEffective: Bool {
+        hasNext || (repeatMode == .all && entries.count > 1) || repeatMode == .one
+    }
+    var activeQueueName: String {
+        savedQueues.first(where: { $0.id == activeQueueID })?.name ?? "Main Queue"
+    }
+    var nextEntryIsSameAlbum: Bool {
+        guard let currentAlbum = current?.albumID, !currentAlbum.isEmpty,
+              entries.indices.contains(index + 1) else { return false }
+        return entries[index + 1].albumID == currentAlbum
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        restore()
+    }
+
+    func switchAccount(_ userID: String?) {
+        key = "muso.queue." + (userID ?? "guest")
+        lastRemoved = nil
+        restore()
+    }
+
     func replace(_ entries: [QueueEntry], startAt: Int, preserveOrder: Bool = false) {
         preservesCollectionOrder = preserveOrder
         radioHistory = []
+        isShuffled = false
+        unshuffledEntries = []
+        lastRemoved = nil
         let selected = entries.indices.contains(startAt) ? entries[startAt] : entries.first
         self.entries = preserveOrder ? entries : deduplicated(entries, preserving: selected)
         index = selected.flatMap { selected in self.entries.firstIndex(where: { $0.id == selected.id }) } ?? 0
         resetSavedPositionForCurrentTrack()
         save()
     }
-    func replaceCollection(_ videos: [MusicVideo], startingAt index: Int) {
+
+    func replaceCollection(_ videos: [MusicVideo], startingAt index: Int, albumID: String? = nil) {
         guard videos.indices.contains(index) else { return }
-        replace(videos[index...].map { QueueEntry(video: $0) }, startAt: 0, preserveOrder: true)
+        replace(videos[index...].map { QueueEntry(video: $0, albumID: albumID) }, startAt: 0, preserveOrder: true)
     }
 
     func append(_ videos: [MusicVideo]) {
-        entries += QueueDeduplicator.filter(videos, excluding: radioExclusions).map { QueueEntry(video: $0) }
+        let added = QueueDeduplicator.filter(videos, excluding: radioExclusions).map { QueueEntry(video: $0) }
+        entries += added
+        if isShuffled {
+            unshuffledEntries += added
+        }
         // Trim old played entries, never upcoming tracks, as autoplay grows the queue.
         if entries.count > 200 && index > 0 {
             let count = min(index, entries.count - 200)
+            let removedIDs = Set(entries.prefix(count).map(\.id))
             radioHistory = Array((radioHistory + entries.prefix(count).map(\.video)).suffix(1000))
-            entries.removeFirst(count); index -= count
+            entries.removeFirst(count)
+            index -= count
+            if isShuffled {
+                unshuffledEntries.removeAll { removedIDs.contains($0.id) }
+            }
         }
         save()
     }
+
     /// An explicitly queued playlist retains its order and repeated tracks, including after restore.
-    func enqueueCollection(_ videos: [MusicVideo], next: Bool = false) {
+    func enqueueCollection(_ videos: [MusicVideo], next: Bool = false, albumID: String? = nil) {
         guard !videos.isEmpty else { return }
         preservesCollectionOrder = true
+        let newEntries = videos.map { QueueEntry(video: $0, albumID: albumID) }
         let destination = next && current != nil ? index + 1 : entries.count
-        entries.insert(contentsOf: videos.map { QueueEntry(video: $0) }, at: destination)
+        entries.insert(contentsOf: newEntries, at: destination)
+        if isShuffled {
+            unshuffledEntries.append(contentsOf: newEntries)
+        }
         save()
     }
 
@@ -65,11 +169,55 @@ final class PlaybackQueueStore: ObservableObject {
         if let position = entries.firstIndex(where: { matches($0.video, video) }) {
             entry = entries.remove(at: position)
             if position < index { index -= 1 }
-        } else { entry = QueueEntry(video: video) }
+        } else {
+            entry = QueueEntry(video: video)
+            if isShuffled { unshuffledEntries.append(entry) }
+        }
         let destination = next && !entries.isEmpty ? min(index + 1, entries.count) : entries.count
         entries.insert(entry, at: destination)
         save()
         return true
+    }
+
+    func toggleShuffle() {
+        guard entries.count > 1 else {
+            isShuffled.toggle()
+            save()
+            return
+        }
+        if !isShuffled {
+            unshuffledEntries = entries
+            let currentEntry = current
+            var others = entries.filter { $0.id != currentEntry?.id }
+            others.shuffle()
+            if let currentEntry {
+                entries = [currentEntry] + others
+                index = 0
+            } else {
+                entries = others
+                index = 0
+            }
+            isShuffled = true
+        } else {
+            let currentID = current?.id
+            let existingByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+            var restored = unshuffledEntries.compactMap { existingByID[$0.id] }
+            let restoredIDs = Set(restored.map(\.id))
+            restored += entries.filter { !restoredIDs.contains($0.id) }
+            entries = restored
+            if let currentID, let restoredIndex = entries.firstIndex(where: { $0.id == currentID }) {
+                index = restoredIndex
+            } else {
+                index = min(index, max(0, entries.count - 1))
+            }
+            unshuffledEntries = []
+            isShuffled = false
+        }
+        save()
+    }
+
+    func cycleRepeatMode() {
+        repeatMode = repeatMode.next
     }
 
     /// SwiftUI List offsets are relative to the upcoming section, never the playing track.
@@ -123,39 +271,164 @@ final class PlaybackQueueStore: ObservableObject {
             save()
         }
     }
+
     @discardableResult func advance() -> Bool {
-        guard hasNext else { return false }
-        index += 1
-        resetSavedPositionForCurrentTrack()
-        save()
-        return true
+        advance(respectingRepeat: false)
     }
+
+    @discardableResult func advance(respectingRepeat: Bool) -> Bool {
+        if hasNext {
+            index += 1
+            resetSavedPositionForCurrentTrack()
+            save()
+            return true
+        }
+        if respectingRepeat && repeatMode == .all && !entries.isEmpty {
+            index = 0
+            resetSavedPositionForCurrentTrack()
+            save()
+            return true
+        }
+        return false
+    }
+
     @discardableResult func previous() -> Bool {
-        guard index > 0 else { return false }
-        index -= 1
-        resetSavedPositionForCurrentTrack()
-        save()
-        return true
+        if index > 0 {
+            index -= 1
+            resetSavedPositionForCurrentTrack()
+            save()
+            return true
+        }
+        if repeatMode == .all && entries.count > 1 {
+            index = entries.count - 1
+            resetSavedPositionForCurrentTrack()
+            save()
+            return true
+        }
+        return false
     }
+
     func remove(_ id: UUID) {
         guard let position = entries.firstIndex(where: { $0.id == id }), position != index else { return }
-        entries.remove(at: position)
+        let removed = entries.remove(at: position)
         if position < index { index -= 1 }
+        if isShuffled {
+            unshuffledEntries.removeAll { $0.id == id }
+        }
+        lastRemoved = RemovedQueueEntry(entry: removed, position: position)
         save()
     }
+
+    @discardableResult func undoLastRemove() -> Bool {
+        guard let removed = lastRemoved else { return false }
+        let insertionIndex = min(max(0, removed.position), entries.count)
+        entries.insert(removed.entry, at: insertionIndex)
+        if insertionIndex <= index {
+            index += 1
+        }
+        if isShuffled {
+            unshuffledEntries.append(removed.entry)
+        }
+        lastRemoved = nil
+        save()
+        return true
+    }
+
+    func dismissUndo() {
+        lastRemoved = nil
+    }
+
+    func remove(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        let currentID = current?.id
+        let removable = ids.subtracting(currentID.map { [$0] } ?? [])
+        guard !removable.isEmpty else { return }
+        let removedBeforeCurrent = entries.prefix(index).filter { removable.contains($0.id) }.count
+        entries.removeAll { removable.contains($0.id) }
+        index = max(0, min(index - removedBeforeCurrent, max(0, entries.count - 1)))
+        if isShuffled {
+            unshuffledEntries.removeAll { removable.contains($0.id) }
+        }
+        lastRemoved = nil
+        save()
+    }
+
     func moveUp(_ id: UUID) {
         guard let position = entries.firstIndex(where: { $0.id == id }), position > index + 1 else { return }
         entries.swapAt(position, position - 1); save()
     }
+
     func clear() {
         entries = []
+        unshuffledEntries = []
         radioHistory = []
         index = 0
+        isShuffled = false
+        lastRemoved = nil
         savedPosition = 0
         savedDuration = 0
         savedTrackID = nil
         save()
     }
+
+    // MARK: - Multi-Queue Management
+
+    @discardableResult
+    func createQueue(named rawName: String) -> SavedQueue {
+        syncActiveIntoSavedQueues()
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? "Queue \(savedQueues.count + 1)" : trimmed
+        let newQueue = SavedQueue(
+            id: UUID(),
+            name: name,
+            entries: [],
+            index: 0,
+            autoplay: true,
+            repeatMode: .off,
+            isShuffled: false,
+            unshuffledEntries: [],
+            savedPosition: 0,
+            savedDuration: 0,
+            savedTrackID: nil,
+            preservesCollectionOrder: false,
+            updatedAt: Date()
+        )
+        savedQueues.insert(newQueue, at: 0)
+        loadFromSavedQueue(newQueue)
+        save()
+        return newQueue
+    }
+
+    @discardableResult
+    func switchQueue(to id: UUID) -> Bool {
+        guard id != activeQueueID,
+              let target = savedQueues.first(where: { $0.id == id }) else { return false }
+        syncActiveIntoSavedQueues()
+        loadFromSavedQueue(target)
+        lastRemoved = nil
+        save()
+        return true
+    }
+
+    func renameQueue(_ id: UUID, to rawName: String) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = savedQueues.firstIndex(where: { $0.id == id }) else { return }
+        savedQueues[idx].name = trimmed
+        save()
+    }
+
+    func deleteQueue(_ id: UUID) {
+        guard savedQueues.count > 1,
+              let idx = savedQueues.firstIndex(where: { $0.id == id }) else { return }
+        savedQueues.remove(at: idx)
+        if activeQueueID == id, let fallback = savedQueues.first {
+            loadFromSavedQueue(fallback)
+        }
+        save()
+    }
+
+    // MARK: - Session Timestamp Persistence
 
     func updatePlaybackPosition(_ position: Double, duration: Double, forTrackID trackID: String) {
         guard current?.video.id == trackID else { return }
@@ -190,6 +463,65 @@ final class PlaybackQueueStore: ObservableObject {
         savedTrackID = current?.video.id
     }
 
+    private func syncActiveIntoSavedQueues() {
+        let now = Date()
+        if let idx = savedQueues.firstIndex(where: { $0.id == activeQueueID }) {
+            savedQueues[idx].entries = entries
+            savedQueues[idx].index = index
+            savedQueues[idx].autoplay = autoplay
+            savedQueues[idx].repeatMode = repeatMode
+            savedQueues[idx].isShuffled = isShuffled
+            savedQueues[idx].unshuffledEntries = unshuffledEntries
+            savedQueues[idx].savedPosition = savedPosition
+            savedQueues[idx].savedDuration = savedDuration
+            savedQueues[idx].savedTrackID = savedTrackID
+            savedQueues[idx].preservesCollectionOrder = preservesCollectionOrder
+            savedQueues[idx].updatedAt = now
+        } else {
+            let defaultQueue = SavedQueue(
+                id: activeQueueID,
+                name: "Main Queue",
+                entries: entries,
+                index: index,
+                autoplay: autoplay,
+                repeatMode: repeatMode,
+                isShuffled: isShuffled,
+                unshuffledEntries: unshuffledEntries,
+                savedPosition: savedPosition,
+                savedDuration: savedDuration,
+                savedTrackID: savedTrackID,
+                preservesCollectionOrder: preservesCollectionOrder,
+                updatedAt: now
+            )
+            savedQueues.insert(defaultQueue, at: 0)
+        }
+    }
+
+    private var isRestoring = false
+
+    private func loadFromSavedQueue(_ queue: SavedQueue) {
+        isRestoring = true
+        defer { isRestoring = false }
+        activeQueueID = queue.id
+        entries = queue.entries
+        index = min(max(0, queue.index), max(0, queue.entries.count - 1))
+        autoplay = queue.autoplay
+        repeatMode = queue.repeatMode
+        isShuffled = queue.isShuffled
+        unshuffledEntries = queue.unshuffledEntries
+        preservesCollectionOrder = queue.preservesCollectionOrder
+        radioHistory = []
+        if let currentID = current?.video.id, queue.savedTrackID == currentID {
+            savedTrackID = currentID
+            savedPosition = queue.savedPosition.isFinite && queue.savedPosition >= 0 ? queue.savedPosition : 0
+            savedDuration = queue.savedDuration.isFinite && queue.savedDuration > 0 ? queue.savedDuration : 0
+        } else {
+            savedTrackID = current?.video.id
+            savedPosition = 0
+            savedDuration = 0
+        }
+    }
+
     private struct State: Codable {
         let entries: [QueueEntry]
         let index: Int
@@ -200,8 +532,16 @@ final class PlaybackQueueStore: ObservableObject {
         let savedDuration: Double?
         let savedTrackID: String?
         let savedAt: Date?
+        let repeatMode: RepeatMode?
+        let isShuffled: Bool?
+        let unshuffledEntries: [QueueEntry]?
+        let activeQueueID: UUID?
+        let savedQueues: [SavedQueue]?
     }
+
     private func save() {
+        guard !isRestoring else { return }
+        syncActiveIntoSavedQueues()
         let snapshot = State(
             entries: entries,
             index: index,
@@ -211,11 +551,19 @@ final class PlaybackQueueStore: ObservableObject {
             savedPosition: savedPosition,
             savedDuration: savedDuration,
             savedTrackID: savedTrackID,
-            savedAt: Date()
+            savedAt: Date(),
+            repeatMode: repeatMode,
+            isShuffled: isShuffled,
+            unshuffledEntries: unshuffledEntries,
+            activeQueueID: activeQueueID,
+            savedQueues: savedQueues
         )
         if let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: key) }
     }
+
     private func restore() {
+        isRestoring = true
+        defer { isRestoring = false }
         let state = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(State.self, from: $0) }
         radioHistory = state?.radioHistory ?? []
         preservesCollectionOrder = state?.preservesCollectionOrder ?? false
@@ -225,6 +573,9 @@ final class PlaybackQueueStore: ObservableObject {
         entries = preservesCollectionOrder ? saved : deduplicated(saved, preserving: selected)
         index = selected.flatMap { current in entries.firstIndex(where: { $0.id == current.id }) } ?? 0
         autoplay = state?.autoplay ?? true
+        repeatMode = state?.repeatMode ?? .off
+        isShuffled = state?.isShuffled ?? false
+        unshuffledEntries = state?.unshuffledEntries ?? []
         if let currentID = current?.video.id, state?.savedTrackID == currentID {
             savedTrackID = currentID
             savedPosition = (state?.savedPosition).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 0
@@ -233,6 +584,17 @@ final class PlaybackQueueStore: ObservableObject {
             savedTrackID = current?.video.id
             savedPosition = 0
             savedDuration = 0
+        }
+        if let queues = state?.savedQueues, !queues.isEmpty {
+            savedQueues = queues
+            activeQueueID = state?.activeQueueID ?? queues[0].id
+            if !savedQueues.contains(where: { $0.id == activeQueueID }) {
+                activeQueueID = queues[0].id
+            }
+        } else {
+            activeQueueID = state?.activeQueueID ?? UUID()
+            savedQueues = []
+            syncActiveIntoSavedQueues()
         }
     }
 }

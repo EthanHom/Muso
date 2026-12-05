@@ -1,5 +1,7 @@
 import Foundation
 import AVFoundation
+import CoreMedia
+import CoreAudioTypes
 import Combine
 import MediaPlayer
 import UIKit
@@ -18,27 +20,36 @@ final class AVPlayerService: PlayerService, ObservableObject {
     @Published private(set) var currentTrack: PlayableTrack?
     @Published private(set) var isPlaying = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var isPreparing = false
+    @Published private(set) var isPlayingOffline = false
+    @Published private(set) var isRecoveringStream = false
+    @Published private(set) var activeAudioInfo: AudioStreamMetadata?
 
     let timeline = PlaybackTimeline()
     var elapsedTime: Double { timeline.elapsedTime }
     var duration: Double { timeline.duration }
-    private let player = AVPlayer()
-    private var timeObserver: Any?
-    private var commandTargets: [(MPRemoteCommand, Any)] = []
-    private var sessionObservers: [NSObjectProtocol] = []
-    private var artworkTask: Task<Void, Never>?
-    private var artwork: MPMediaItemArtwork?
-    private var loadID = UUID()
-    private var resumeAfterInterruption = false
+
     let queueStore: PlaybackQueueStore
     let trackResumeStore: TrackResumeStore
+    let sleepTimer: SleepTimerController
+    let preferences: AudioPreferencesStore
+
+    private let player = AVPlayer()
     private let resolver: YouTubeServing
     var autoplaySource: ((MusicVideo, Set<String>) async throws -> [MusicVideo])?
     var onPlayed: ((MusicVideo) -> Void)?
     var localAudioLookup: ((String) -> URL?)?
+    var localAudioInfoLookup: ((String) -> AudioStreamMetadata?)?
     var localArtworkLookup: ((String) -> URL?)?
-    @Published private(set) var isPreparing = false
-    @Published private(set) var isPlayingOffline = false
+
+    private var timeObserver: Any?
+    private var commandTargets: [(MPRemoteCommand, Any)] = []
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var artworkTask: Task<Void, Never>?
+    private var audioInfoTask: Task<Void, Never>?
+    private var artwork: MPMediaItemArtwork?
+    private var loadID = UUID()
+    private var resumeAfterInterruption = false
     private var preparation: Task<Void, Never>?
     private var preparationID = UUID()
     private var radioTask: Task<Void, Never>?
@@ -50,7 +61,14 @@ final class AVPlayerService: PlayerService, ObservableObject {
     private var awaitingInitialSeek = false
     private var lastPersistedAt: TimeInterval = 0
     private let periodicSaveInterval: TimeInterval = 5.0
-    private var queueSubscription: AnyCancellable?
+    private var streamRecoveryAttempts = 0
+    private let maxStreamRecoveryAttempts = 2
+    private var sleepVolumeScale: Float = 1.0
+    private var crossfadeVolumeScale: Float = 1.0
+    private var pendingCrossfadeIn = false
+    private var isCrossfadingIn = false
+    private var didTriggerCrossfadeAdvance = false
+    private var cancellables: Set<AnyCancellable> = []
     private var endObserver: NSObjectProtocol?
     private var failureObserver: NSObjectProtocol?
     private var itemObservation: NSKeyValueObservation?
@@ -59,21 +77,66 @@ final class AVPlayerService: PlayerService, ObservableObject {
     init(
         queueStore: PlaybackQueueStore? = nil,
         trackResumeStore: TrackResumeStore? = nil,
+        sleepTimer: SleepTimerController? = nil,
+        preferences: AudioPreferencesStore? = nil,
         resolver: YouTubeServing? = nil
     ) {
         self.queueStore = queueStore ?? PlaybackQueueStore()
         self.trackResumeStore = trackResumeStore ?? TrackResumeStore()
+        self.sleepTimer = sleepTimer ?? SleepTimerController()
+        self.preferences = preferences ?? AudioPreferencesStore.shared
         self.resolver = resolver ?? YouTubeService()
-        queueSubscription = self.queueStore.objectWillChange.sink { [weak self] _ in
+
+        self.queueStore.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
             Task { @MainActor [weak self] in
                 self?.updateNowPlaying()
                 self?.fillRadioQueue()
             }
+        }.store(in: &cancellables)
+
+        self.sleepTimer.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+
+        self.sleepTimer.onVolumeScaleChange = { [weak self] scale in
+            self?.sleepVolumeScale = scale
+            self?.applyEffectiveVolume()
         }
+        self.sleepTimer.onTimerFired = { [weak self] in
+            guard let self else { return }
+            self.pause()
+            self.sleepVolumeScale = 1.0
+            self.applyEffectiveVolume()
+        }
+
+        self.preferences.$playbackRate
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.applyPlaybackRateAndPitch() }
+            }
+            .store(in: &cancellables)
+
+        self.preferences.$varispeedEnabled
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.applyPlaybackRateAndPitch() }
+            }
+            .store(in: &cancellables)
+
+        self.preferences.$mixWithOtherAudio
+            .dropFirst()
+            .sink { [weak self] mix in
+                Task { @MainActor [weak self] in
+                    guard self != nil else { return }
+                    AudioSessionManager.configureForPlayback(mixWithOthers: mix)
+                }
+            }
+            .store(in: &cancellables)
+
         configureRemoteCommands()
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.updateNowPlaying() }
+            Task { @MainActor [weak self] in self?.handlePeriodicTick() }
         }
         sessionObservers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -103,7 +166,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 }
             })
         }
-        playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+        playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 self?.updateNowPlaying()
             }
@@ -116,8 +179,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             guard let self, let item = notification.object as? AVPlayerItem,
                   self.player.currentItem === item else { return }
             let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            self.errorMessage = PlaybackFailure.message(for: error ?? item.error)
-            self.pause()
+            self.handlePlaybackFailure(error ?? item.error)
         }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -128,11 +190,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             guard let currentItem = self.player.currentItem,
                   let endedItem = notification.object as? AVPlayerItem,
                   currentItem === endedItem else { return }
-            if let finishedID = self.currentTrack?.id {
-                self.trackResumeStore.clear(trackID: finishedID)
-            }
-            self.queueStore.clearPlaybackPosition()
-            self.next()
+            self.handleTrackEnded()
         }
         restoreSessionPreview()
     }
@@ -141,20 +199,20 @@ final class AVPlayerService: PlayerService, ObservableObject {
         preparation?.cancel()
         radioTask?.cancel()
         artworkTask?.cancel()
+        audioInfoTask?.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         for (command, target) in commandTargets { command.removeTarget(target) }
         for observer in sessionObservers { NotificationCenter.default.removeObserver(observer) }
-        if let failureObserver {
-            NotificationCenter.default.removeObserver(failureObserver)
-        }
-        if let endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-        }
+        if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
     }
+
+    // MARK: - Queue & Playback Actions
 
     func setQueue(_ tracks: [PlayableTrack], startAt index: Int) {
         guard !tracks.isEmpty else { return }
         persistPlaybackSession(force: true)
+        resetCrossfadeState()
         queueStore.replace(tracks.map { QueueEntry(video: MusicVideo(id: $0.id, title: $0.title, channelTitle: $0.artist, thumbnailURL: $0.artworkURL), localURL: $0.streamURL) }, startAt: index)
         loadCurrentAndPlay(resumeFromSession: false)
     }
@@ -162,6 +220,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
     func playVideos(_ videos: [MusicVideo], startAt index: Int = 0) {
         guard !videos.isEmpty else { return }
         persistPlaybackSession(force: true)
+        resetCrossfadeState()
         queueStore.replace(videos.map { QueueEntry(video: $0) }, startAt: index)
         loadCurrentAndPlay(resumeFromSession: false)
     }
@@ -171,39 +230,85 @@ final class AVPlayerService: PlayerService, ObservableObject {
         playVideos([seed])
     }
 
-    func playCollection(_ videos: [MusicVideo], startingAt index: Int) {
+    func playCollection(_ videos: [MusicVideo], startingAt index: Int, albumID: String? = nil) {
         guard videos.indices.contains(index) else { return }
         persistPlaybackSession(force: true)
-        queueStore.replaceCollection(videos, startingAt: index)
+        resetCrossfadeState()
+        queueStore.replaceCollection(videos, startingAt: index, albumID: albumID)
         loadCurrentAndPlay(resumeFromSession: false)
     }
 
-    func enqueueCollection(_ videos: [MusicVideo], next: Bool = false) {
-        queueStore.enqueueCollection(videos, next: next)
+    func enqueueCollection(_ videos: [MusicVideo], next: Bool = false, albumID: String? = nil) {
+        queueStore.enqueueCollection(videos, next: next, albumID: albumID)
     }
 
     @discardableResult func enqueue(_ video: MusicVideo, next: Bool = false) -> Bool {
         queueStore.enqueue(video, next: next)
     }
+
     func playEntry(_ id: UUID) {
         persistPlaybackSession(force: true)
+        resetCrossfadeState()
         queueStore.select(id)
         loadCurrentAndPlay(resumeFromSession: false)
     }
 
+    func toggleShuffle() {
+        queueStore.toggleShuffle()
+    }
+
+    func cycleRepeatMode() {
+        queueStore.cycleRepeatMode()
+    }
+
+    func switchQueue(to id: UUID) {
+        persistPlaybackSession(force: true)
+        guard queueStore.switchQueue(to: id) else { return }
+        stopActivePlaybackForContextSwitch()
+        restoreSessionPreview()
+        updateNowPlaying()
+    }
+
+    @discardableResult
+    func createQueue(named name: String) -> SavedQueue {
+        persistPlaybackSession(force: true)
+        let created = queueStore.createQueue(named: name)
+        stopActivePlaybackForContextSwitch()
+        restoreSessionPreview()
+        updateNowPlaying()
+        return created
+    }
+
+    func deleteQueue(_ id: UUID) {
+        let wasActive = queueStore.activeQueueID == id
+        if wasActive { persistPlaybackSession(force: true) }
+        queueStore.deleteQueue(id)
+        if wasActive {
+            stopActivePlaybackForContextSwitch()
+            restoreSessionPreview()
+            updateNowPlaying()
+        }
+    }
+
     func switchAccount(_ userID: String?) {
         persistPlaybackSession(force: true)
-        radioTask?.cancel(); radioTask = nil; radioRequestID = UUID(); radioSeedID = nil
-        preparation?.cancel(); preparationID = UUID(); isPreparing = false; isPlayingOffline = false
-        awaitingInitialSeek = false; pendingResumeTime = nil; pendingResumeTrackID = nil
-        player.pause(); isPlaying = false
-        player.replaceCurrentItem(with: nil); currentTrack = nil
-        artworkTask?.cancel(); artwork = nil; loadID = UUID()
-        timeline.update(elapsedTime: 0, duration: 0); errorMessage = nil
+        stopActivePlaybackForContextSwitch()
         queueStore.switchAccount(userID)
         trackResumeStore.switchAccount(userID)
         restoreSessionPreview()
         updateNowPlaying()
+    }
+
+    private func stopActivePlaybackForContextSwitch() {
+        radioTask?.cancel(); radioTask = nil; radioRequestID = UUID(); radioSeedID = nil
+        preparation?.cancel(); preparationID = UUID(); isPreparing = false; isPlayingOffline = false
+        isRecoveringStream = false; streamRecoveryAttempts = 0
+        awaitingInitialSeek = false; pendingResumeTime = nil; pendingResumeTrackID = nil
+        resetCrossfadeState()
+        player.pause(); isPlaying = false
+        player.replaceCurrentItem(with: nil); currentTrack = nil; activeAudioInfo = nil
+        artworkTask?.cancel(); artwork = nil; audioInfoTask?.cancel(); loadID = UUID()
+        timeline.update(elapsedTime: 0, duration: 0); errorMessage = nil
     }
 
     func play() {
@@ -220,20 +325,35 @@ final class AVPlayerService: PlayerService, ObservableObject {
         }
         if duration > 0 && elapsedTime >= duration - 0.5 { seek(to: 0) }
         AudioSessionManager.configureForPlayback()
+        applyPlaybackRateAndPitch()
         player.play()
+        if preferences.playbackRate != 1.0 {
+            player.rate = preferences.playbackRate
+        }
         updateNowPlaying()
     }
 
     func pause() {
         player.pause()
         isPlaying = false
+        resetCrossfadeState()
         persistPlaybackSession(force: true)
         updateNowPlaying()
     }
 
     func next() {
+        next(automatic: false)
+    }
+
+    private func next(automatic: Bool) {
+        if !automatic {
+            resetCrossfadeState()
+        }
         persistPlaybackSession(force: true)
-        if queueStore.advance() { loadCurrentAndPlay(resumeFromSession: false); return }
+        if queueStore.advance(respectingRepeat: true) {
+            loadCurrentAndPlay(resumeFromSession: false)
+            return
+        }
         guard !isPreparing else { return }
         guard queueStore.autoplay, autoplaySource != nil else { pause(); return }
         fillRadioQueue()
@@ -248,7 +368,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             guard !Task.isCancelled, self.preparationID == request else { return }
             self.isPreparing = false
             let shouldPlay = self.isPlaying
-            if self.queueStore.advance() {
+            if self.queueStore.advance(respectingRepeat: true) {
                 self.loadCurrentAndPlay(resumeFromSession: false)
                 if !shouldPlay { self.pause() }
             } else {
@@ -256,6 +376,38 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 self.errorMessage = "No more music is available right now. Search for a song to keep listening."
             }
         }
+    }
+
+    func previous() {
+        resetCrossfadeState()
+        if elapsedTime > 3 { seek(to: 0); return }
+        persistPlaybackSession(force: true)
+        if queueStore.previous() { loadCurrentAndPlay(resumeFromSession: false) } else { seek(to: 0) }
+    }
+
+    private func handleTrackEnded() {
+        if let finishedID = currentTrack?.id {
+            trackResumeStore.clear(trackID: finishedID)
+        }
+        queueStore.clearPlaybackPosition()
+
+        if sleepTimer.shouldStopOnTrackEnd(hasMoreTracksInQueue: queueStore.hasNext) {
+            pause()
+            return
+        }
+
+        if queueStore.repeatMode == .one {
+            resetCrossfadeState()
+            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.play()
+                }
+            }
+            return
+        }
+
+        next(automatic: true)
     }
 
     /// Start radio alongside stream resolution so the initial track already has Up Next items.
@@ -284,12 +436,6 @@ final class AVPlayerService: PlayerService, ObservableObject {
         }
     }
 
-    func previous() {
-        if elapsedTime > 3 { seek(to: 0); return }
-        persistPlaybackSession(force: true)
-        if queueStore.previous() { loadCurrentAndPlay(resumeFromSession: false) } else { seek(to: 0) }
-    }
-
     /// Restores the last track's UI position on launch/account switch without starting playback.
     private func restoreSessionPreview() {
         guard let entry = queueStore.current else {
@@ -297,6 +443,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             pendingResumeTime = nil
             pendingResumeTrackID = nil
             isPlayingOffline = false
+            activeAudioInfo = nil
             return
         }
         let restored = queueStore.restoredPlaybackPosition()
@@ -312,14 +459,24 @@ final class AVPlayerService: PlayerService, ObservableObject {
         timeline.update(elapsedTime: initialElapsed, duration: initialDuration)
         pendingResumeTime = initialElapsed > 0 ? initialElapsed : nil
         pendingResumeTrackID = entry.video.id
-        isPlayingOffline = (entry.localURL ?? localAudioLookup?(entry.video.id))?.isFileURL ?? false
+        let localURL = entry.localURL ?? localAudioLookup?(entry.video.id)
+        isPlayingOffline = localURL?.isFileURL ?? false
+        activeAudioInfo = localAudioInfoLookup?(entry.video.id)
     }
 
-    private func loadCurrentAndPlay(resumeFromSession: Bool) {
+    private func loadCurrentAndPlay(resumeFromSession: Bool, explicitResumeTime: Double? = nil, isRecovery: Bool = false) {
         guard let entry = queueStore.current else { return }
+        if !isRecovery {
+            streamRecoveryAttempts = 0
+            isRecoveringStream = false
+        }
+        didTriggerCrossfadeAdvance = false
         let targetResumeTime: Double?
         let preservedDuration: Double
-        if resumeFromSession {
+        if let explicitResumeTime {
+            targetResumeTime = explicitResumeTime > 0 ? explicitResumeTime : nil
+            preservedDuration = max(duration, queueStore.savedDuration)
+        } else if resumeFromSession {
             let restored = queueStore.restoredPlaybackPosition()
             let candidate = (pendingResumeTrackID == entry.video.id ? pendingResumeTime : nil)
                 ?? (restored.elapsed > 0 ? restored.elapsed : nil)
@@ -348,29 +505,48 @@ final class AVPlayerService: PlayerService, ObservableObject {
         fillRadioQueue()
         timeline.update(elapsedTime: targetResumeTime ?? 0, duration: preservedDuration)
         updateNowPlaying()
+
         if let localURL = entry.localURL ?? localAudioLookup?(entry.video.id) {
+            let offlineInfo = localAudioInfoLookup?(entry.video.id)
+                ?? AudioStreamMetadata(
+                    codec: "AAC",
+                    container: localURL.pathExtension.isEmpty ? "M4A" : localURL.pathExtension.uppercased(),
+                    isOffline: localURL.isFileURL
+                )
             let track = PlayableTrack(
                 id: entry.video.id,
                 title: entry.video.title,
                 artist: entry.video.channelTitle,
                 artworkURL: entry.video.thumbnailURL,
-                streamURL: localURL
+                streamURL: localURL,
+                audioInfo: offlineInfo
             )
             isPreparing = false
+            isRecoveringStream = false
             isPlayingOffline = localURL.isFileURL
             install(track, resumeAt: targetResumeTime, preservedDuration: preservedDuration)
             return
         }
+
+        let requestedQuality = preferences.streamingQuality
         preparation = Task { [weak self] in
             guard let self else { return }
-            defer { if self.preparationID == request { self.isPreparing = false } }
+            defer {
+                if self.preparationID == request {
+                    self.isPreparing = false
+                    self.isRecoveringStream = false
+                }
+            }
             do {
-                let track = try await self.resolver.playableTrack(for: entry.video)
+                let track = try await self.resolver.playableTrack(for: entry.video, quality: requestedQuality)
                 guard !Task.isCancelled, self.preparationID == request, self.queueStore.current?.id == entry.id else { return }
                 self.isPlayingOffline = track.streamURL.isFileURL
                 self.install(track, resumeAt: targetResumeTime, preservedDuration: preservedDuration)
             } catch {
-                if !Task.isCancelled && self.preparationID == request { self.errorMessage = error.localizedDescription; self.pause() }
+                if !Task.isCancelled && self.preparationID == request {
+                    self.errorMessage = error.localizedDescription
+                    self.pause()
+                }
             }
         }
     }
@@ -386,8 +562,31 @@ final class AVPlayerService: PlayerService, ObservableObject {
         artwork = nil
         loadID = UUID()
         artworkTask?.cancel()
+        audioInfoTask?.cancel()
         currentTrack = track
-        let item = AVPlayerItem(url: track.streamURL)
+        activeAudioInfo = track.audioInfo
+
+        let asset: AVURLAsset
+        if !track.streamURL.isFileURL, let userAgent = track.userAgent, !userAgent.isEmpty {
+            asset = AVURLAsset(url: track.streamURL, options: ["AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": userAgent]])
+        } else {
+            asset = AVURLAsset(url: track.streamURL)
+        }
+
+        let item = AVPlayerItem(asset: asset)
+        item.audioTimePitchAlgorithm = preferences.varispeedEnabled ? .varispeed : .timeDomain
+        player.defaultRate = preferences.playbackRate
+
+        if pendingCrossfadeIn && preferences.crossfadeDuration.seconds > 0 {
+            pendingCrossfadeIn = false
+            isCrossfadingIn = true
+            crossfadeVolumeScale = 0.05
+        } else {
+            isCrossfadingIn = false
+            crossfadeVolumeScale = 1.0
+        }
+        applyEffectiveVolume()
+
         player.replaceCurrentItem(with: item)
         itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             let status = item.status
@@ -400,19 +599,40 @@ final class AVPlayerService: PlayerService, ObservableObject {
                     self.applyPendingSeekIfNeeded(for: track.id, itemDuration: itemDuration)
                 case .failed:
                     self.awaitingInitialSeek = false
-                    self.errorMessage = PlaybackFailure.message(for: error)
-                    self.pause()
+                    self.handlePlaybackFailure(error)
                 default:
                     break
                 }
             }
         }
         loadArtwork(for: track, generation: loadID)
+        inspectAudioMetadata(for: asset, existing: track.audioInfo, isOffline: track.streamURL.isFileURL, generation: loadID)
         if !shouldSeekOnReady && isPlaying {
             AudioSessionManager.configureForPlayback()
             player.play()
+            if preferences.playbackRate != 1.0 {
+                player.rate = preferences.playbackRate
+            }
         }
         updateNowPlaying()
+    }
+
+    private func handlePlaybackFailure(_ error: Error?) {
+        // Automatic mid-song recovery for expiring / 403 remote streams.
+        if let entry = queueStore.current,
+           !isPlayingOffline,
+           entry.localURL == nil,
+           streamRecoveryAttempts < maxStreamRecoveryAttempts {
+            let resumeAt = max(elapsedTime, queueStore.savedPosition)
+            streamRecoveryAttempts += 1
+            isRecoveringStream = true
+            errorMessage = nil
+            loadCurrentAndPlay(resumeFromSession: false, explicitResumeTime: resumeAt, isRecovery: true)
+            return
+        }
+        isRecoveringStream = false
+        errorMessage = PlaybackFailure.message(for: error)
+        pause()
     }
 
     private func applyPendingSeekIfNeeded(for trackID: String, itemDuration: Double) {
@@ -432,7 +652,11 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 self.timeline.update(elapsedTime: safeTarget, duration: validDuration > 0 ? validDuration : self.duration)
                 if self.isPlaying {
                     AudioSessionManager.configureForPlayback()
+                    self.applyPlaybackRateAndPitch()
                     self.player.play()
+                    if self.preferences.playbackRate != 1.0 {
+                        self.player.rate = self.preferences.playbackRate
+                    }
                 }
                 self.persistPlaybackSession(force: true)
                 self.updateNowPlaying()
@@ -442,6 +666,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
 
     func seek(to seconds: Double) {
         guard seconds.isFinite, duration > 0 else { return }
+        resetCrossfadeState()
         let clamped = min(max(0, seconds), duration)
         if player.currentItem == nil {
             guard let entry = queueStore.current else { return }
@@ -470,6 +695,161 @@ final class AVPlayerService: PlayerService, ObservableObject {
             }
         }
     }
+
+    // MARK: - Speed, Pitch, Crossfade & Volume
+
+    private func applyPlaybackRateAndPitch() {
+        let rate = preferences.playbackRate
+        player.defaultRate = rate
+        player.currentItem?.audioTimePitchAlgorithm = preferences.varispeedEnabled ? .varispeed : .timeDomain
+        if isPlaying && !awaitingInitialSeek && player.currentItem != nil {
+            player.rate = rate
+        }
+        updateNowPlaying()
+    }
+
+    private func applyEffectiveVolume() {
+        let combined = max(0, min(1, sleepVolumeScale * crossfadeVolumeScale))
+        if abs(player.volume - combined) > 0.005 {
+            player.volume = combined
+        }
+    }
+
+    private func resetCrossfadeState() {
+        pendingCrossfadeIn = false
+        isCrossfadingIn = false
+        didTriggerCrossfadeAdvance = false
+        crossfadeVolumeScale = 1.0
+        applyEffectiveVolume()
+    }
+
+    private func handlePeriodicTick() {
+        updateNowPlaying()
+        if isPlaying, !awaitingInitialSeek, elapsedTime > 3.0 {
+            streamRecoveryAttempts = 0
+        }
+        updateCrossfadeIfNeeded()
+    }
+
+    private func updateCrossfadeIfNeeded() {
+        let fadeSeconds = preferences.crossfadeDuration.seconds
+        guard isPlaying, !awaitingInitialSeek, fadeSeconds > 0, duration > fadeSeconds + 2 else {
+            if crossfadeVolumeScale != 1.0 {
+                crossfadeVolumeScale = 1.0
+                isCrossfadingIn = false
+                applyEffectiveVolume()
+            }
+            return
+        }
+
+        let halfWindow = max(1.0, fadeSeconds * 0.5)
+
+        // Smooth fade-in after crossfade transition.
+        if isCrossfadingIn {
+            if elapsedTime < halfWindow {
+                let ratio = max(0.05, min(1.0, elapsedTime / halfWindow))
+                crossfadeVolumeScale = Float(ratio)
+                applyEffectiveVolume()
+                return
+            } else {
+                isCrossfadingIn = false
+                crossfadeVolumeScale = 1.0
+                applyEffectiveVolume()
+            }
+        }
+
+        // Skip fade-out for Repeat One, same-album consecutive tracks, or when no next track exists.
+        let canFadeToNext = queueStore.repeatMode != .one
+            && !queueStore.nextEntryIsSameAlbum
+            && (queueStore.hasNextEffective || (queueStore.autoplay && autoplaySource != nil))
+        guard canFadeToNext else { return }
+
+        let remaining = duration - elapsedTime
+        if remaining <= halfWindow && remaining > 0 {
+            let ratio = max(0.05, min(1.0, remaining / halfWindow))
+            crossfadeVolumeScale = Float(ratio)
+            applyEffectiveVolume()
+            if remaining <= 0.25 && !didTriggerCrossfadeAdvance {
+                didTriggerCrossfadeAdvance = true
+                if sleepTimer.shouldStopOnTrackEnd(hasMoreTracksInQueue: queueStore.hasNext) {
+                    pause()
+                    return
+                }
+                pendingCrossfadeIn = true
+                next(automatic: true)
+            }
+        }
+    }
+
+    // MARK: - Audio Metadata Inspection
+
+    private func inspectAudioMetadata(
+        for asset: AVURLAsset,
+        existing: AudioStreamMetadata?,
+        isOffline: Bool,
+        generation: UUID
+    ) {
+        if let existing, existing.sampleRateHz != nil && existing.bitrateKbps != nil {
+            return
+        }
+        audioInfoTask = Task { [weak self] in
+            guard let tracks = try? await asset.loadTracks(withMediaType: .audio),
+                  let audioTrack = tracks.first else { return }
+            let descriptions = (try? await audioTrack.load(.formatDescriptions)) ?? []
+            let estimatedRate = (try? await audioTrack.load(.estimatedDataRate)) ?? 0
+            guard !Task.isCancelled else { return }
+
+            var detectedSampleRate = existing?.sampleRateHz
+            var detectedChannels = existing?.channels
+            var detectedCodec = existing?.codec ?? ""
+
+            if let desc = descriptions.first,
+               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
+                if detectedSampleRate == nil && asbd.mSampleRate > 0 {
+                    detectedSampleRate = Int(asbd.mSampleRate.rounded())
+                }
+                if detectedChannels == nil && asbd.mChannelsPerFrame > 0 {
+                    detectedChannels = Int(asbd.mChannelsPerFrame)
+                }
+                if detectedCodec.isEmpty || detectedCodec == "HLS" {
+                    switch asbd.mFormatID {
+                    case kAudioFormatMPEG4AAC: detectedCodec = "AAC"
+                    case kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2: detectedCodec = "HE-AAC"
+                    case kAudioFormatAppleLossless: detectedCodec = "ALAC"
+                    case kAudioFormatMPEGLayer3: detectedCodec = "MP3"
+                    case kAudioFormatFLAC: detectedCodec = "FLAC"
+                    case kAudioFormatOpus: detectedCodec = "Opus"
+                    default: break
+                    }
+                }
+            }
+
+            let detectedBitrate: Int?
+            if let existingBitrate = existing?.bitrateKbps {
+                detectedBitrate = existingBitrate
+            } else if estimatedRate > 0 {
+                detectedBitrate = max(1, Int((estimatedRate / 1000.0).rounded()))
+            } else {
+                detectedBitrate = nil
+            }
+
+            let enriched = AudioStreamMetadata(
+                codec: detectedCodec.isEmpty ? "AAC" : detectedCodec,
+                container: existing?.container ?? (isOffline ? "M4A" : "HLS"),
+                bitrateKbps: detectedBitrate,
+                sampleRateHz: detectedSampleRate,
+                channels: detectedChannels,
+                isOffline: isOffline
+            )
+
+            await MainActor.run { [weak self] in
+                guard let self, self.loadID == generation else { return }
+                self.activeAudioInfo = enriched
+            }
+        }
+    }
+
+    // MARK: - Persistence & Now Playing
 
     private func persistPlaybackSession(force: Bool) {
         guard let entry = queueStore.current else { return }
@@ -532,7 +912,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         center.playCommand.isEnabled = available
         center.pauseCommand.isEnabled = available
         center.togglePlayPauseCommand.isEnabled = available
-        center.nextTrackCommand.isEnabled = available && (queueStore.hasNext || (!isPreparing && queueStore.autoplay))
+        center.nextTrackCommand.isEnabled = available && (queueStore.hasNextEffective || (!isPreparing && queueStore.autoplay))
         center.previousTrackCommand.isEnabled = available
         guard let track = currentTrack else {
             center.changePlaybackPositionCommand.isEnabled = false
@@ -558,7 +938,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             MPMediaItemPropertyArtist: VideoArtistResolver.shared.artist(for: MusicVideo(id: track.id, title: track.title, channelTitle: track.artist, thumbnailURL: track.artworkURL)),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsedTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? player.rate : 0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(preferences.playbackRate),
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
@@ -589,5 +969,4 @@ final class AVPlayerService: PlayerService, ObservableObject {
             } catch { /* Artwork is optional; audio continues. */ }
         }
     }
-
 }

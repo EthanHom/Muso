@@ -36,7 +36,7 @@ struct MusicCollectionView: View {
                 Section {
                     ForEach(Array(tracks.enumerated()), id: \.offset) { index, video in
                         HStack(spacing: 4) {
-                            Button { player.playCollection(tracks, startingAt: index) } label: {
+                            Button { player.playCollection(tracks, startingAt: index, albumID: collection.kind == .album ? collection.id : nil) } label: {
                                 HStack(spacing: 12) {
                                     Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 28)
                                     MusicVideoRow(
