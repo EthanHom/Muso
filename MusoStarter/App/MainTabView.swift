@@ -66,13 +66,12 @@ struct MainTabView: View {
         }
         .sheet(isPresented: $showsPlayer) {
             NowPlayingView(player: player, library: library, downloads: downloads)
-                .preferredColorScheme(appearance.mode.colorScheme)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
         }
         .tint(HomePalette.coral)
-        .preferredColorScheme(appearance.mode.colorScheme)
+        .onAppear { appearance.applyToWindows() }
         .onOpenURL(perform: playPlaylistURL)
         .task { await auth.restore() }
         .task(id: auth.userID) {

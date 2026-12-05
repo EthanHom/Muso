@@ -71,6 +71,6 @@ struct SettingsView: View {
             .navigationTitle("Account")
             .toolbar { Button("Done") { dismiss() } }
         }
-        .preferredColorScheme(appearance.mode.colorScheme)
+        .onAppear { appearance.applyToWindows() }
     }
 }
