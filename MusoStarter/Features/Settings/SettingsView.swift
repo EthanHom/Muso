@@ -9,6 +9,8 @@ struct SettingsView: View {
     @ObservedObject var downloads: DownloadManager
     @ObservedObject var trackResume: TrackResumeStore
     @ObservedObject var audioPreferences: AudioPreferencesStore = AudioPreferencesStore.shared
+    @ObservedObject var audioEffects: AudioEffectsStore = AudioEffectsStore.shared
+    @State private var showsSoundEffects = false
 
     var body: some View {
         NavigationStack {
@@ -26,6 +28,18 @@ struct SettingsView: View {
                 }
 
                 Section("Audio & playback") {
+                    Button {
+                        showsSoundEffects = true
+                    } label: {
+                        HStack {
+                            Label("Equalizer, Loudness & Spatial Audio", systemImage: "slider.vertical.3")
+                            Spacer()
+                            Text(audioEffectsSummary)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     Picker("Streaming quality", selection: $audioPreferences.streamingQuality) {
                         ForEach(AudioQualityPreference.allCases) { quality in
                             Text(quality.title).tag(quality)
@@ -117,7 +131,19 @@ struct SettingsView: View {
             }
             .navigationTitle("Account")
             .toolbar { Button("Done") { dismiss() } }
+            .sheet(isPresented: $showsSoundEffects) {
+                SoundEffectsView(effects: audioEffects, trackLoudnessDB: nil)
+            }
         }
         .onAppear { appearance.applyToWindows() }
+    }
+
+    private var audioEffectsSummary: String {
+        var active: [String] = []
+        if audioEffects.eqEnabled { active.append("EQ") }
+        if audioEffects.loudnessNormalizationEnabled { active.append("Norm") }
+        if audioEffects.volumeBoostDB > 0.1 { active.append("Boost") }
+        if audioEffects.spatialAudioEnabled { active.append("Spatial") }
+        return active.isEmpty ? "Off" : active.joined(separator: " · ")
     }
 }

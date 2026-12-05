@@ -6,6 +6,7 @@ struct NowPlayingView: View {
     @State private var showsLyrics = false
     @State private var showsSleepTimer = false
     @State private var showsSpeedSheet = false
+    @State private var showsEffects = false
     @State private var showsQueues = false
     @State private var showsSaveQueueAlert = false
     @State private var saveQueueName = ""
@@ -21,6 +22,7 @@ struct NowPlayingView: View {
     @ObservedObject private var timeline: PlaybackTimeline
     @ObservedObject private var sleepTimer: SleepTimerController
     @ObservedObject private var preferences: AudioPreferencesStore
+    @ObservedObject private var effects: AudioEffectsStore
 
     init(
         player: AVPlayerService,
@@ -35,6 +37,7 @@ struct NowPlayingView: View {
         self.timeline = player.timeline
         self.sleepTimer = player.sleepTimer
         self.preferences = player.preferences
+        self.effects = player.effectsStore
     }
 
     var body: some View {
@@ -235,6 +238,22 @@ struct NowPlayingView: View {
                                         )
                                         .accessibilityHint("Opens lyrics for the current track")
 
+                                        Button { showsEffects = true } label: {
+                                            Label("EQ", systemImage: "slider.vertical.3")
+                                                .font(.subheadline)
+                                                .foregroundStyle(isAnyAudioEffectActive ? HomePalette.coral : .primary)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .musoGlass(
+                                            enabled: appearance.liquidGlassEnabled,
+                                            in: Capsule(),
+                                            interactive: true,
+                                            fallback: Color(.tertiarySystemFill)
+                                        )
+                                        .accessibilityLabel("Equalizer and sound effects")
+
                                         Button { showsSpeedSheet = true } label: {
                                             Label(String(format: "%.2gx", preferences.playbackRate), systemImage: "gauge.with.needle")
                                                 .font(.subheadline.monospacedDigit())
@@ -360,6 +379,11 @@ struct NowPlayingView: View {
                     .presentationDetents([.medium])
                     .presentationDragIndicator(.visible)
             }
+            .sheet(isPresented: $showsEffects) {
+                SoundEffectsView(effects: effects, trackLoudnessDB: player.activeAudioInfo?.loudnessDb)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
             .sheet(isPresented: $showsQueues) {
                 MultiQueueSheet(player: player, library: library)
                     .presentationDetents([.medium, .large])
@@ -383,6 +407,10 @@ struct NowPlayingView: View {
                 }
             }
         }
+    }
+
+    private var isAnyAudioEffectActive: Bool {
+        effects.eqEnabled || effects.loudnessNormalizationEnabled || effects.volumeBoostDB > 0.1 || effects.spatialAudioEnabled
     }
 
     private var upcomingEntries: [QueueEntry] {

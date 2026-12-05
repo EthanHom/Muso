@@ -33,6 +33,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
     let trackResumeStore: TrackResumeStore
     let sleepTimer: SleepTimerController
     let preferences: AudioPreferencesStore
+    let effectsStore: AudioEffectsStore
 
     private let player = AVPlayer()
     private let resolver: YouTubeServing
@@ -79,13 +80,24 @@ final class AVPlayerService: PlayerService, ObservableObject {
         trackResumeStore: TrackResumeStore? = nil,
         sleepTimer: SleepTimerController? = nil,
         preferences: AudioPreferencesStore? = nil,
+        effectsStore: AudioEffectsStore? = nil,
         resolver: YouTubeServing? = nil
     ) {
         self.queueStore = queueStore ?? PlaybackQueueStore()
         self.trackResumeStore = trackResumeStore ?? TrackResumeStore()
         self.sleepTimer = sleepTimer ?? SleepTimerController()
         self.preferences = preferences ?? AudioPreferencesStore.shared
+        self.effectsStore = effectsStore ?? AudioEffectsStore.shared
         self.resolver = resolver ?? YouTubeService()
+
+        AudioEffectsEngine.shared.updateParameters(self.effectsStore.makeParameters(trackLoudnessDB: nil))
+        AudioEffectsEngine.shared.setHeadTrackingActive(self.effectsStore.spatialAudioEnabled && self.effectsStore.headTrackingEnabled)
+        self.effectsStore.onParametersChanged = { [weak self] params in
+            AudioEffectsEngine.shared.updateParameters(params)
+            if let self {
+                AudioEffectsEngine.shared.setHeadTrackingActive(self.effectsStore.spatialAudioEnabled && self.effectsStore.headTrackingEnabled)
+            }
+        }
 
         self.queueStore.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -606,7 +618,8 @@ final class AVPlayerService: PlayerService, ObservableObject {
             }
         }
         loadArtwork(for: track, generation: loadID)
-        inspectAudioMetadata(for: asset, existing: track.audioInfo, isOffline: track.streamURL.isFileURL, generation: loadID)
+        AudioEffectsEngine.shared.updateTrackLoudness(track.audioInfo?.loudnessDb)
+        inspectAudioMetadata(for: asset, item: item, existing: track.audioInfo, isOffline: track.streamURL.isFileURL, generation: loadID)
         if !shouldSeekOnReady && isPlaying {
             AudioSessionManager.configureForPlayback()
             player.play()
@@ -785,66 +798,81 @@ final class AVPlayerService: PlayerService, ObservableObject {
 
     private func inspectAudioMetadata(
         for asset: AVURLAsset,
+        item: AVPlayerItem,
         existing: AudioStreamMetadata?,
         isOffline: Bool,
         generation: UUID
     ) {
-        if let existing, existing.sampleRateHz != nil && existing.bitrateKbps != nil {
-            return
-        }
+        let shouldAttachDSP = existing?.container != "HLS"
+        let needsMetadataEnrichment = existing == nil || existing?.sampleRateHz == nil || existing?.bitrateKbps == nil
+        guard shouldAttachDSP || needsMetadataEnrichment else { return }
+
         audioInfoTask = Task { [weak self] in
             guard let tracks = try? await asset.loadTracks(withMediaType: .audio),
                   let audioTrack = tracks.first else { return }
-            let descriptions = (try? await audioTrack.load(.formatDescriptions)) ?? []
-            let estimatedRate = (try? await audioTrack.load(.estimatedDataRate)) ?? 0
             guard !Task.isCancelled else { return }
 
-            var detectedSampleRate = existing?.sampleRateHz
-            var detectedChannels = existing?.channels
-            var detectedCodec = existing?.codec ?? ""
+            let audioMix = shouldAttachDSP ? AudioEffectsEngine.shared.makeAudioMix(for: audioTrack) : nil
 
-            if let desc = descriptions.first,
-               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
-                if detectedSampleRate == nil && asbd.mSampleRate > 0 {
-                    detectedSampleRate = Int(asbd.mSampleRate.rounded())
-                }
-                if detectedChannels == nil && asbd.mChannelsPerFrame > 0 {
-                    detectedChannels = Int(asbd.mChannelsPerFrame)
-                }
-                if detectedCodec.isEmpty || detectedCodec == "HLS" {
-                    switch asbd.mFormatID {
-                    case kAudioFormatMPEG4AAC: detectedCodec = "AAC"
-                    case kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2: detectedCodec = "HE-AAC"
-                    case kAudioFormatAppleLossless: detectedCodec = "ALAC"
-                    case kAudioFormatMPEGLayer3: detectedCodec = "MP3"
-                    case kAudioFormatFLAC: detectedCodec = "FLAC"
-                    case kAudioFormatOpus: detectedCodec = "Opus"
-                    default: break
+            var enriched: AudioStreamMetadata? = existing
+            if needsMetadataEnrichment {
+                let descriptions = (try? await audioTrack.load(.formatDescriptions)) ?? []
+                let estimatedRate = (try? await audioTrack.load(.estimatedDataRate)) ?? 0
+                guard !Task.isCancelled else { return }
+
+                var detectedSampleRate = existing?.sampleRateHz
+                var detectedChannels = existing?.channels
+                var detectedCodec = existing?.codec ?? ""
+
+                if let desc = descriptions.first,
+                   let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
+                    if detectedSampleRate == nil && asbd.mSampleRate > 0 {
+                        detectedSampleRate = Int(asbd.mSampleRate.rounded())
+                    }
+                    if detectedChannels == nil && asbd.mChannelsPerFrame > 0 {
+                        detectedChannels = Int(asbd.mChannelsPerFrame)
+                    }
+                    if detectedCodec.isEmpty || detectedCodec == "HLS" {
+                        switch asbd.mFormatID {
+                        case kAudioFormatMPEG4AAC: detectedCodec = "AAC"
+                        case kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2: detectedCodec = "HE-AAC"
+                        case kAudioFormatAppleLossless: detectedCodec = "ALAC"
+                        case kAudioFormatMPEGLayer3: detectedCodec = "MP3"
+                        case kAudioFormatFLAC: detectedCodec = "FLAC"
+                        case kAudioFormatOpus: detectedCodec = "Opus"
+                        default: break
+                        }
                     }
                 }
-            }
 
-            let detectedBitrate: Int?
-            if let existingBitrate = existing?.bitrateKbps {
-                detectedBitrate = existingBitrate
-            } else if estimatedRate > 0 {
-                detectedBitrate = max(1, Int((estimatedRate / 1000.0).rounded()))
-            } else {
-                detectedBitrate = nil
-            }
+                let detectedBitrate: Int?
+                if let existingBitrate = existing?.bitrateKbps {
+                    detectedBitrate = existingBitrate
+                } else if estimatedRate > 0 {
+                    detectedBitrate = max(1, Int((estimatedRate / 1000.0).rounded()))
+                } else {
+                    detectedBitrate = nil
+                }
 
-            let enriched = AudioStreamMetadata(
-                codec: detectedCodec.isEmpty ? "AAC" : detectedCodec,
-                container: existing?.container ?? (isOffline ? "M4A" : "HLS"),
-                bitrateKbps: detectedBitrate,
-                sampleRateHz: detectedSampleRate,
-                channels: detectedChannels,
-                isOffline: isOffline
-            )
+                enriched = AudioStreamMetadata(
+                    codec: detectedCodec.isEmpty ? "AAC" : detectedCodec,
+                    container: existing?.container ?? (isOffline ? "M4A" : "HLS"),
+                    bitrateKbps: detectedBitrate,
+                    sampleRateHz: detectedSampleRate,
+                    channels: detectedChannels,
+                    isOffline: isOffline,
+                    loudnessDb: existing?.loudnessDb
+                )
+            }
 
             await MainActor.run { [weak self] in
                 guard let self, self.loadID == generation else { return }
-                self.activeAudioInfo = enriched
+                if let audioMix, self.player.currentItem === item {
+                    item.audioMix = audioMix
+                }
+                if let enriched {
+                    self.activeAudioInfo = enriched
+                }
             }
         }
     }

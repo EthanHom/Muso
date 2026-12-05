@@ -90,6 +90,10 @@ enum InnerTubeAudioParser {
             )
         }
 
+        let playerConfig = json["playerConfig"] as? [String: Any]
+        let audioConfig = playerConfig?["audioConfig"] as? [String: Any]
+        let loudnessDb = (audioConfig?["loudnessDb"] as? NSNumber)?.doubleValue
+
         // Prefer natively playable audio-only M4A (AAC in MP4 container), selected by quality preference.
         let m4aAudio = directCandidates.filter { $0.mime.hasPrefix("audio/mp4") }
         let defaultAudio = m4aAudio.filter(\.isDefaultTrack)
@@ -101,7 +105,8 @@ enum InnerTubeAudioParser {
                 bitrateKbps: selected.bitrate > 0 ? max(1, Int((Double(selected.bitrate) / 1000.0).rounded())) : nil,
                 sampleRateHz: selected.sampleRate,
                 channels: selected.channels,
-                isOffline: false
+                isOffline: false,
+                loudnessDb: loudnessDb
             )
             return DownloadableAudioSource(url: selected.url, fileExtension: "m4a", userAgent: userAgent, audioInfo: info)
         }
@@ -118,7 +123,8 @@ enum InnerTubeAudioParser {
                 bitrateKbps: smallestMuxed.bitrate > 0 ? max(1, Int((Double(smallestMuxed.bitrate) / 1000.0).rounded())) : nil,
                 sampleRateHz: smallestMuxed.sampleRate,
                 channels: smallestMuxed.channels,
-                isOffline: false
+                isOffline: false,
+                loudnessDb: loudnessDb
             )
             return DownloadableAudioSource(url: smallestMuxed.url, fileExtension: "mp4", userAgent: userAgent, audioInfo: info)
         }
