@@ -7,10 +7,12 @@ import GoogleSignIn
 final class GoogleAuthStore: ObservableObject {
     @Published private(set) var userID: String?
     @Published private(set) var displayName = ""
+    @Published private(set) var hasWriteScope = false
     @Published private(set) var isBusy = false
     @Published var errorMessage: String?
     var isSignedIn: Bool { userID != nil }
-    private let scope = "https://www.googleapis.com/auth/youtube.readonly"
+    private let writeScope = "https://www.googleapis.com/auth/youtube"
+    private let readScope = "https://www.googleapis.com/auth/youtube.readonly"
     private var generation = UUID()
 
     func restore() async {
@@ -31,22 +33,43 @@ final class GoogleAuthStore: ObservableObject {
             errorMessage = "Google sign-in is not configured in this build yet."
             return
         }
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
-              var presenter = scene.windows.first(where: \.isKeyWindow)?.rootViewController else { return }
-        while let presented = presenter.presentedViewController { presenter = presented }
+        guard let presenter = activePresenter() else { return }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
         do {
-            let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter, hint: nil, additionalScopes: [scope])
-            guard result.user.grantedScopes?.contains(scope) == true else {
-                errorMessage = "Allow read-only YouTube access to connect your liked music."
+            let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter, hint: nil, additionalScopes: [writeScope])
+            guard hasAnyYouTubeScope(result.user) else {
+                errorMessage = "Allow YouTube access to connect your liked music and sync playlists."
                 GIDSignIn.sharedInstance.signOut()
                 return
             }
             accept(result.user)
         } catch {
             if (error as NSError).code != GIDSignInError.canceled.rawValue { errorMessage = error.localizedDescription }
+        }
+    }
+
+    /// Requests full YouTube write permission for users who signed in previously with read-only scope.
+    func requestWriteAccess() async -> Bool {
+        guard !isBusy, isSignedIn, let user = GIDSignIn.sharedInstance.currentUser else { return hasWriteScope }
+        if user.grantedScopes?.contains(writeScope) == true {
+            hasWriteScope = true
+            return true
+        }
+        guard let presenter = activePresenter() else { return false }
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+        do {
+            let result = try await user.addScopes([writeScope], presenting: presenter)
+            accept(result.user)
+            return hasWriteScope
+        } catch {
+            if (error as NSError).code != GIDSignInError.canceled.rawValue {
+                errorMessage = error.localizedDescription
+            }
+            return false
         }
     }
 
@@ -57,7 +80,8 @@ final class GoogleAuthStore: ObservableObject {
         do {
             let refreshed = try await user.refreshTokensIfNeeded()
             guard generation == request, refreshed.userID == userID else { throw CancellationError() }
-            guard refreshed.grantedScopes?.contains(scope) == true else { throw AuthError.expired }
+            guard hasAnyYouTubeScope(refreshed) else { throw AuthError.expired }
+            hasWriteScope = refreshed.grantedScopes?.contains(writeScope) == true
             return refreshed.accessToken.tokenString
         } catch is CancellationError { throw CancellationError() }
         catch { throw AuthError.expired }
@@ -68,6 +92,7 @@ final class GoogleAuthStore: ObservableObject {
         GIDSignIn.sharedInstance.signOut()
         userID = nil
         displayName = ""
+        hasWriteScope = false
         errorMessage = nil
     }
 
@@ -79,6 +104,18 @@ final class GoogleAuthStore: ObservableObject {
         catch { errorMessage = "Could not disconnect Google. Please try again." }
     }
 
+    private func activePresenter() -> UIViewController? {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+              var presenter = scene.windows.first(where: \.isKeyWindow)?.rootViewController else { return nil }
+        while let presented = presenter.presentedViewController { presenter = presented }
+        return presenter
+    }
+
+    private func hasAnyYouTubeScope(_ user: GIDGoogleUser) -> Bool {
+        let scopes = user.grantedScopes ?? []
+        return scopes.contains(writeScope) || scopes.contains(readScope)
+    }
+
     private func configure() -> Bool {
         guard let clientID = GoogleConfiguration.clientID else { return false }
         let expectedScheme = clientID.split(separator: ".").reversed().joined(separator: ".")
@@ -87,11 +124,14 @@ final class GoogleAuthStore: ObservableObject {
         GIDSignIn.sharedInstance.configuration = GIDConfiguration(clientID: clientID)
         return true
     }
+
     private func accept(_ user: GIDGoogleUser) {
-        guard user.grantedScopes?.contains(scope) == true else { return }
+        guard hasAnyYouTubeScope(user) else { return }
         userID = user.userID
         displayName = user.profile?.givenName ?? "Listener"
+        hasWriteScope = user.grantedScopes?.contains(writeScope) == true
     }
+
     enum AuthError: LocalizedError {
         case expired
         var errorDescription: String? { "Your Google session needs attention. Sign out and sign in again." }

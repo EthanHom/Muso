@@ -1,14 +1,27 @@
 import Foundation
 import Combine
 import AppIntents
+import SwiftUI
 
 struct UserPlaylist: Identifiable, Codable, Equatable {
     let id: UUID
     var name: String
     var tracks: [MusicVideo]
     var createdAt: Date
-    init(id: UUID = UUID(), name: String, tracks: [MusicVideo] = [], createdAt: Date = Date()) {
-        self.id = id; self.name = name; self.tracks = tracks; self.createdAt = createdAt
+    var customCoverFileName: String?
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        tracks: [MusicVideo] = [],
+        createdAt: Date = Date(),
+        customCoverFileName: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.tracks = tracks
+        self.createdAt = createdAt
+        self.customCoverFileName = customCoverFileName
     }
 }
 
@@ -21,6 +34,14 @@ final class LibraryStore: ObservableObject {
     private var savedKey: String { "muso.savedTrackIDs.\(accountID ?? "guest")" }
     private var playlistsKey: String { "muso.playlists.\(accountID ?? "guest")" }
     nonisolated private static let activeAccountKey = "muso.library.activeAccount"
+
+    private var coversDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("Muso/PlaylistCovers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
 
     init(defaults: UserDefaults = .standard, userID: String? = nil) {
         self.defaults = defaults
@@ -41,6 +62,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func isSaved(_ track: MusicTrack) -> Bool { savedTrackIDs.contains(track.id) }
+
     func createPlaylist(_ name: String) -> UserPlaylist? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !playlists.contains(where: { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }) else { return nil }
@@ -49,23 +71,137 @@ final class LibraryStore: ObservableObject {
         savePlaylists()
         return playlist
     }
+
+    @discardableResult
+    func createOrImportPlaylist(name: String, tracks: [MusicVideo]) -> UserPlaylist {
+        let base = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeBase = base.isEmpty ? "Imported Playlist" : base
+        var candidate = safeBase
+        var suffix = 2
+        while playlists.contains(where: { $0.name.localizedCaseInsensitiveCompare(candidate) == .orderedSame }) && suffix < 100 {
+            candidate = "\(safeBase) (\(suffix))"
+            suffix += 1
+        }
+        let playlist = UserPlaylist(name: candidate, tracks: tracks)
+        playlists.insert(playlist, at: 0)
+        savePlaylists()
+        return playlist
+    }
+
+    func mergeBackupPlaylists(_ imported: [UserPlaylist]) -> Int {
+        var added = 0
+        for item in imported {
+            if let existingIndex = playlists.firstIndex(where: { $0.name.localizedCaseInsensitiveCompare(item.name) == .orderedSame }) {
+                for track in item.tracks where !playlists[existingIndex].tracks.contains(where: { QueueDeduplicator.isDuplicate($0, track) }) {
+                    playlists[existingIndex].tracks.append(track)
+                }
+            } else {
+                var clean = item
+                clean.customCoverFileName = nil
+                playlists.append(clean)
+                added += 1
+            }
+        }
+        savePlaylists()
+        return added
+    }
+
     func add(_ track: MusicVideo, to playlistID: UUID) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistID }),
               !playlists[index].tracks.contains(where: { QueueDeduplicator.isDuplicate($0, track) }) else { return }
         playlists[index].tracks.append(track)
         savePlaylists()
     }
+
     func setTracks(_ tracks: [MusicVideo], for playlistID: UUID) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
         playlists[index].tracks = tracks
         savePlaylists()
     }
+
     func removeTrack(_ trackID: String, from playlistID: UUID) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
         playlists[index].tracks.removeAll { $0.id == trackID }
         savePlaylists()
     }
+
+    func movePlaylists(fromOffsets offsets: IndexSet, toOffset destination: Int) {
+        playlists.move(fromOffsets: offsets, toOffset: destination)
+        savePlaylists()
+    }
+
+    func duplicateCount(in playlistID: UUID) -> Int {
+        guard let playlist = playlists.first(where: { $0.id == playlistID }) else { return 0 }
+        var seen: [MusicVideo] = []
+        var duplicates = 0
+        for track in playlist.tracks {
+            if seen.contains(where: { QueueDeduplicator.isDuplicate($0, track) }) {
+                duplicates += 1
+            } else {
+                seen.append(track)
+            }
+        }
+        return duplicates
+    }
+
+    @discardableResult
+    func removeDuplicates(in playlistID: UUID) -> Int {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return 0 }
+        var unique: [MusicVideo] = []
+        var removed = 0
+        for track in playlists[index].tracks {
+            if unique.contains(where: { QueueDeduplicator.isDuplicate($0, track) }) {
+                removed += 1
+            } else {
+                unique.append(track)
+            }
+        }
+        guard removed > 0 else { return 0 }
+        playlists[index].tracks = unique
+        savePlaylists()
+        return removed
+    }
+
+    func customCoverURL(for playlist: UserPlaylist) -> URL? {
+        guard let fileName = playlist.customCoverFileName,
+              !fileName.contains("/"), !fileName.contains("..") else { return nil }
+        let url = coversDirectory.appendingPathComponent(fileName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func setCustomCover(_ imageData: Data, for playlistID: UUID) {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistID }),
+              !imageData.isEmpty, imageData.count <= 15_000_000 else { return }
+        let fileName = "cover-\(playlistID.uuidString).jpg"
+        let destination = coversDirectory.appendingPathComponent(fileName)
+        do {
+            try imageData.write(to: destination, options: .atomic)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var mutableURL = destination
+            try? mutableURL.setResourceValues(values)
+            playlists[index].customCoverFileName = fileName
+            savePlaylists()
+        } catch {
+            /* Keep existing artwork if disk write fails. */
+        }
+    }
+
+    func clearCustomCover(for playlistID: UUID) {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
+        if let existing = playlists[index].customCoverFileName {
+            let url = coversDirectory.appendingPathComponent(existing)
+            try? FileManager.default.removeItem(at: url)
+        }
+        playlists[index].customCoverFileName = nil
+        savePlaylists()
+    }
+
     func deletePlaylist(_ playlistID: UUID) {
+        if let playlist = playlists.first(where: { $0.id == playlistID }),
+           let cover = playlist.customCoverFileName {
+            try? FileManager.default.removeItem(at: coversDirectory.appendingPathComponent(cover))
+        }
         playlists.removeAll { $0.id == playlistID }
         savePlaylists()
     }
@@ -83,6 +219,7 @@ final class LibraryStore: ObservableObject {
             playlists = stored
         } else { playlists = [] }
     }
+
     private func savePlaylists() {
         if let data = try? JSONEncoder().encode(playlists) {
             defaults.set(data, forKey: playlistsKey)

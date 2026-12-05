@@ -211,6 +211,14 @@ final class DownloadManager: ObservableObject {
         }
     }
 
+    func downloadAll(_ videos: [MusicVideo]) {
+        for video in videos {
+            if !isDownloaded(video.id) && state(for: video.id).isActive == false {
+                download(video)
+            }
+        }
+    }
+
     func cancelDownload(for videoID: String) {
         preparationTasks[videoID]?.cancel()
         preparationTasks[videoID] = nil

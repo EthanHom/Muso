@@ -120,6 +120,10 @@ final class AudioPreferencesStore: ObservableObject {
         didSet { defaults.set(wifiOnlyDownloads, forKey: Self.wifiOnlyDownloadsKey) }
     }
 
+    @Published var autoDownloadLikedSongs: Bool {
+        didSet { defaults.set(autoDownloadLikedSongs, forKey: Self.autoDownloadLikedKey) }
+    }
+
     @Published var crossfadeDuration: CrossfadeDuration {
         didSet { defaults.set(crossfadeDuration.rawValue, forKey: Self.crossfadeKey) }
     }
@@ -151,6 +155,7 @@ final class AudioPreferencesStore: ObservableObject {
     private static let streamingQualityKey = "muso.audio.streamingQuality"
     private static let downloadQualityKey = "muso.audio.downloadQuality"
     private static let wifiOnlyDownloadsKey = "muso.downloads.wifiOnly"
+    private static let autoDownloadLikedKey = "muso.downloads.autoDownloadLiked"
     private static let crossfadeKey = "muso.audio.crossfadeSeconds"
     private static let mixAudioKey = "muso.audio.mixWithOthers"
     private static let authFallbackKey = "muso.audio.authFallback"
@@ -164,6 +169,7 @@ final class AudioPreferencesStore: ObservableObject {
         self.downloadQuality = defaults.string(forKey: Self.downloadQualityKey)
             .flatMap(AudioQualityPreference.init(rawValue:)) ?? .high
         self.wifiOnlyDownloads = defaults.object(forKey: Self.wifiOnlyDownloadsKey) as? Bool ?? false
+        self.autoDownloadLikedSongs = defaults.object(forKey: Self.autoDownloadLikedKey) as? Bool ?? false
         self.crossfadeDuration = CrossfadeDuration(rawValue: defaults.integer(forKey: Self.crossfadeKey)) ?? .off
         self.mixWithOtherAudio = defaults.object(forKey: Self.mixAudioKey) as? Bool ?? false
         self.authenticatedPlaybackFallback = defaults.object(forKey: Self.authFallbackKey) as? Bool ?? true

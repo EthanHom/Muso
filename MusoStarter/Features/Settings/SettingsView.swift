@@ -77,6 +77,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
 
                     Toggle("Download over Wi-Fi only", isOn: $audioPreferences.wifiOnlyDownloads)
+                    Toggle("Auto-download liked songs", isOn: $audioPreferences.autoDownloadLikedSongs)
                     LabeledContent("Downloaded songs", value: "\(downloads.tracks.count)")
                     LabeledContent("Storage used", value: downloads.formattedStorageSize)
                     Text("Downloaded audio files are stored locally on this device and excluded from iCloud backup.")
@@ -104,28 +105,45 @@ struct SettingsView: View {
                 Section("Your music, connected") {
                     if auth.isSignedIn {
                         Label(auth.displayName, systemImage: "person.crop.circle.fill")
-                        Text("YouTube Music supplies your Home recommendations, liked music, and song radio.")
+                        Text(auth.hasWriteScope
+                             ? "Two-way YouTube Music sync is active for liked songs and playlists."
+                             : "Signed in with read-only access. Grant write access to like songs and upload playlists to YouTube.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        if !auth.hasWriteScope {
+                            Button("Enable YouTube Write Sync") {
+                                Task { _ = await auth.requestWriteAccess() }
+                            }
+                        }
                         Button("Sign out") { auth.signOut() }
                         Button("Disconnect Google and clear listening history", role: .destructive) {
                             history.clear()
                             Task { await auth.disconnect() }
                         }
                     } else {
-                        Text("Sign in to connect your liked music and get personalized picks. You can browse trending without an account.")
+                        Text("Sign in to connect your liked music, sync likes/playlists, and get personalized picks.")
                         GoogleSignInButton { Task { await auth.signIn() } }.disabled(auth.isBusy)
                     }
                     if auth.isBusy { ProgressView() }
                     if let error = auth.errorMessage { Text(error).font(.footnote).foregroundStyle(.red) }
                 }
 
+                Section("Integrations") {
+                    NavigationLink {
+                        ScrobblingSettingsView()
+                    } label: {
+                        Label("Last.fm & ListenBrainz Scrobbling", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                }
+
                 Section("Lyrics") {
                     Text("Lyrics are fetched directly from online providers and saved on this device for offline use. Timed lyrics highlight automatically when available.")
                 }
 
-                if auth.isSignedIn {
+                if auth.isSignedIn || !history.playEvents.isEmpty {
                     Section("Listening history") {
-                        Text("Recently played is saved on this device for your Google account. It does not import YouTube watch history.")
-                        Button("Clear recently played", role: .destructive) { history.clear() }
+                        Text("Recently played and Stats play logs are saved on this device.")
+                        Button("Clear listening history & stats", role: .destructive) { history.clear() }
                     }
                 }
             }

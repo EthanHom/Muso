@@ -19,6 +19,8 @@ struct NowPlayingView: View {
     @ObservedObject var player: AVPlayerService
     @ObservedObject var downloads: DownloadManager
     @ObservedObject var appearance: AppearanceStore
+    @ObservedObject var auth: GoogleAuthStore
+    @ObservedObject private var syncService: YouTubeSyncService = YouTubeSyncService.shared
     @ObservedObject private var timeline: PlaybackTimeline
     @ObservedObject private var sleepTimer: SleepTimerController
     @ObservedObject private var preferences: AudioPreferencesStore
@@ -28,12 +30,14 @@ struct NowPlayingView: View {
         player: AVPlayerService,
         library: LibraryStore,
         downloads: DownloadManager,
-        appearance: AppearanceStore
+        appearance: AppearanceStore,
+        auth: GoogleAuthStore
     ) {
         self.library = library
         self.player = player
         self.downloads = downloads
         self.appearance = appearance
+        self.auth = auth
         self.timeline = player.timeline
         self.sleepTimer = player.sleepTimer
         self.preferences = player.preferences
@@ -45,7 +49,9 @@ struct NowPlayingView: View {
             ZStack(alignment: .bottom) {
                 DynamicArtworkBackground(
                     url: player.queueStore.current?.video.thumbnailURL,
-                    localURL: player.queueStore.current.flatMap { downloads.localArtworkURL(for: $0.video.id) },
+                    localURL: player.queueStore.current.flatMap {
+                        downloads.localArtworkURL(for: $0.video.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.video.id)
+                    },
                     pureBlack: appearance.pureBlackDarkMode,
                     enabled: appearance.dynamicPlayerBackground
                 )
@@ -53,7 +59,11 @@ struct NowPlayingView: View {
                 List {
                     if let entry = player.queueStore.current {
                         VStack(spacing: 20) {
-                            MusicArtwork(url: entry.video.thumbnailURL, localURL: downloads.localArtworkURL(for: entry.video.id))
+                            MusicArtwork(
+                                url: entry.video.thumbnailURL,
+                                localURL: downloads.localArtworkURL(for: entry.video.id)
+                                    ?? LocalAudioLibraryStore.shared.artworkURL(for: entry.video.id)
+                            )
                                 .frame(maxWidth: 340)
                                 .frame(maxWidth: .infinity)
                                 .shadow(color: .black.opacity(0.22), radius: 18, y: 10)
@@ -204,6 +214,28 @@ struct NowPlayingView: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 MusoGlassGroup(enabled: appearance.liquidGlassEnabled, spacing: 10) {
                                     HStack(spacing: 10) {
+                                        Button {
+                                            let wasLiked = syncService.isLiked(entry.video.id)
+                                            ContentFilterAndRecsStore.shared.recordLike(entry.video, liked: !wasLiked)
+                                            Task { await syncService.toggleLike(video: entry.video, auth: auth) }
+                                        } label: {
+                                            let liked = syncService.isLiked(entry.video.id)
+                                            Label(liked ? "Liked" : "Like", systemImage: liked ? "heart.fill" : "heart")
+                                                .font(.subheadline)
+                                                .foregroundStyle(liked ? HomePalette.coral : .primary)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 44)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .musoGlass(
+                                            enabled: appearance.liquidGlassEnabled,
+                                            in: Capsule(),
+                                            tint: syncService.isLiked(entry.video.id) ? HomePalette.coral.opacity(0.22) : nil,
+                                            interactive: true,
+                                            fallback: Color(.tertiarySystemFill)
+                                        )
+                                        .accessibilityLabel(syncService.isLiked(entry.video.id) ? "Unlike track" : "Like track")
+
                                         AddToPlaylistMenu(library: library, track: entry.video, showsTitle: true)
                                             .musoGlass(
                                                 enabled: appearance.liquidGlassEnabled,

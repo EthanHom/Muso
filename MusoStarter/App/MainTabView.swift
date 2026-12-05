@@ -13,6 +13,7 @@ struct MainTabView: View {
     @StateObject private var player: AVPlayerService
     @StateObject private var home: HomeViewModel
     @StateObject private var search: SearchViewModel
+    private let musicProvider: SDKMusicProvider
 
     init() {
         let auth = GoogleAuthStore()
@@ -23,14 +24,26 @@ struct MainTabView: View {
         let provider = SDKMusicProvider(accessToken: accessTokenProvider)
         let discovery = YouTubeDiscoveryService(provider: provider)
         let player = AVPlayerService(resolver: youtubeService)
-        player.onPlayed = { history.record($0) }
-        player.localAudioLookup = { DownloadManager.shared.localAudioURL(for: $0) }
-        player.localAudioInfoLookup = { DownloadManager.shared.localAudioInfo(for: $0) }
-        player.localArtworkLookup = { DownloadManager.shared.localArtworkURL(for: $0) }
+        player.onPlayed = { [weak player] video in
+            let dur = player?.duration ?? 0
+            history.record(video, durationSeconds: dur > 15 ? dur : 180)
+            ScrobbleService.shared.scrobble(video)
+        }
+        player.localAudioLookup = { id in
+            DownloadManager.shared.localAudioURL(for: id) ?? LocalAudioLibraryStore.shared.audioURL(for: id)
+        }
+        player.localAudioInfoLookup = { id in
+            DownloadManager.shared.localAudioInfo(for: id) ?? LocalAudioLibraryStore.shared.audioInfo(for: id)
+        }
+        player.localArtworkLookup = { id in
+            DownloadManager.shared.localArtworkURL(for: id) ?? LocalAudioLibraryStore.shared.artworkURL(for: id)
+        }
         player.autoplaySource = { [weak player] seed, excluded in
             let prior = player?.queueStore.radioExclusions ?? []
-            return try await discovery.recommendations(seeds: [seed] + prior, excluding: excluded)
+            let raw = try await discovery.recommendations(seeds: [seed] + prior, excluding: excluded)
+            return ContentFilterAndRecsStore.shared.rankRadioTracks(raw)
         }
+        self.musicProvider = provider
         _auth = StateObject(wrappedValue: auth)
         _history = StateObject(wrappedValue: history)
         _player = StateObject(wrappedValue: player)
@@ -61,7 +74,17 @@ struct MainTabView: View {
             SearchView(viewModel: search, player: player, auth: auth, history: history, library: library, appearance: appearance, downloads: downloads)
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(Tab.search)
-            LibraryView(tracks: SampleMusicCatalog.tracks, library: library, player: player, downloads: downloads)
+            LibraryView(
+                tracks: SampleMusicCatalog.tracks,
+                library: library,
+                player: player,
+                downloads: downloads,
+                history: history,
+                auth: auth,
+                searchResolver: { query in
+                    (try? await musicProvider.search(query))?.first
+                }
+            )
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
                 .tabItem { Label("Library", systemImage: "books.vertical.fill") }.tag(Tab.library)
         }
@@ -69,7 +92,7 @@ struct MainTabView: View {
             MiniPlayerView(player: player, downloads: downloads) { showsPlayer = true }
         }
         .sheet(isPresented: $showsPlayer) {
-            NowPlayingView(player: player, library: library, downloads: downloads, appearance: appearance)
+            NowPlayingView(player: player, library: library, downloads: downloads, appearance: appearance, auth: auth)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(32)
@@ -83,9 +106,17 @@ struct MainTabView: View {
             history.switchAccount(userID)
             library.switchAccount(userID)
             player.switchAccount(userID)
+            YouTubeSyncService.shared.switchAccount(userID)
+            ContentFilterAndRecsStore.shared.switchAccount(userID)
             home.resetPersonalization()
             search.reset()
             await home.load(signedIn: userID != nil, recent: history.recent)
+            if !home.liked.isEmpty {
+                YouTubeSyncService.shared.seedLikedVideos(home.liked)
+                if AudioPreferencesStore.shared.autoDownloadLikedSongs {
+                    downloads.downloadAll(home.liked)
+                }
+            }
         }
     }
 }
