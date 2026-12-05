@@ -4,11 +4,18 @@ struct DownloadableAudioSource: Equatable, Sendable {
     let url: URL
     let fileExtension: String
     let userAgent: String?
+    let audioInfo: AudioStreamMetadata?
 
-    init(url: URL, fileExtension: String, userAgent: String? = nil) {
+    init(
+        url: URL,
+        fileExtension: String,
+        userAgent: String? = nil,
+        audioInfo: AudioStreamMetadata? = nil
+    ) {
         self.url = url
         self.fileExtension = fileExtension
         self.userAgent = userAgent
+        self.audioInfo = audioInfo
     }
 }
 
@@ -21,6 +28,23 @@ struct DownloadedTrack: Identifiable, Codable, Equatable {
     let artworkFileName: String?
     let fileSizeBytes: Int64
     let downloadedAt: Date
+    let audioInfo: AudioStreamMetadata?
+
+    init(
+        video: MusicVideo,
+        audioFileName: String,
+        artworkFileName: String?,
+        fileSizeBytes: Int64,
+        downloadedAt: Date,
+        audioInfo: AudioStreamMetadata? = nil
+    ) {
+        self.video = video
+        self.audioFileName = audioFileName
+        self.artworkFileName = artworkFileName
+        self.fileSizeBytes = fileSizeBytes
+        self.downloadedAt = downloadedAt
+        self.audioInfo = audioInfo
+    }
 }
 
 enum DownloadState: Equatable {
@@ -43,6 +67,7 @@ enum DownloadError: LocalizedError, Equatable {
     case insecureURL
     case noDownloadableStream
     case fileWriteFailed
+    case wifiRequired
     case cancelled
 
     var errorDescription: String? {
@@ -55,6 +80,8 @@ enum DownloadError: LocalizedError, Equatable {
             return "No downloadable audio stream is available for this track."
         case .fileWriteFailed:
             return "Could not save the downloaded audio file on this device."
+        case .wifiRequired:
+            return "Wi-Fi is required for downloads. Connect to Wi-Fi or turn off Wi-Fi-only downloads in Settings."
         case .cancelled:
             return "Download cancelled."
         }

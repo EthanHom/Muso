@@ -1,0 +1,170 @@
+import Foundation
+import Combine
+
+enum AudioQualityPreference: String, CaseIterable, Identifiable, Codable, Sendable {
+    case low
+    case standard
+    case high
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .low: return "Low"
+        case .standard: return "Standard"
+        case .high: return "High"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .low: return "Data saver (~48–64 kbps)"
+        case .standard: return "Balanced (~128 kbps)"
+        case .high: return "Best available (up to 256 kbps)"
+        }
+    }
+}
+
+enum CrossfadeDuration: Int, CaseIterable, Identifiable, Codable, Sendable {
+    case off = 0
+    case s2 = 2
+    case s4 = 4
+    case s6 = 6
+    case s8 = 8
+    case s10 = 10
+    case s12 = 12
+
+    var id: Int { rawValue }
+
+    var title: String {
+        rawValue == 0 ? "Off" : "\(rawValue)s"
+    }
+
+    var seconds: Double { Double(rawValue) }
+}
+
+struct AudioStreamMetadata: Codable, Equatable, Sendable {
+    let codec: String
+    let container: String
+    let bitrateKbps: Int?
+    let sampleRateHz: Int?
+    let channels: Int?
+    let isOffline: Bool
+
+    init(
+        codec: String,
+        container: String,
+        bitrateKbps: Int? = nil,
+        sampleRateHz: Int? = nil,
+        channels: Int? = nil,
+        isOffline: Bool = false
+    ) {
+        self.codec = codec
+        self.container = container
+        self.bitrateKbps = bitrateKbps
+        self.sampleRateHz = sampleRateHz
+        self.channels = channels
+        self.isOffline = isOffline
+    }
+
+    func withOffline(_ offline: Bool) -> AudioStreamMetadata {
+        AudioStreamMetadata(
+            codec: codec,
+            container: container,
+            bitrateKbps: bitrateKbps,
+            sampleRateHz: sampleRateHz,
+            channels: channels,
+            isOffline: offline
+        )
+    }
+
+    var formattedSummary: String {
+        var parts: [String] = []
+        if isOffline { parts.append("Offline") }
+        if !container.isEmpty { parts.append(container) }
+        if !codec.isEmpty && codec.caseInsensitiveCompare(container) != .orderedSame {
+            parts.append(codec)
+        }
+        if let bitrateKbps, bitrateKbps > 0 {
+            parts.append("\(bitrateKbps) kbps")
+        }
+        if let sampleRateHz, sampleRateHz > 0 {
+            let khz = Double(sampleRateHz) / 1000.0
+            if sampleRateHz % 1000 == 0 {
+                parts.append("\(sampleRateHz / 1000) kHz")
+            } else {
+                parts.append(String(format: "%.1f kHz", khz))
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+@MainActor
+final class AudioPreferencesStore: ObservableObject {
+    static let shared = AudioPreferencesStore()
+
+    @Published var streamingQuality: AudioQualityPreference {
+        didSet { defaults.set(streamingQuality.rawValue, forKey: Self.streamingQualityKey) }
+    }
+
+    @Published var downloadQuality: AudioQualityPreference {
+        didSet { defaults.set(downloadQuality.rawValue, forKey: Self.downloadQualityKey) }
+    }
+
+    @Published var wifiOnlyDownloads: Bool {
+        didSet { defaults.set(wifiOnlyDownloads, forKey: Self.wifiOnlyDownloadsKey) }
+    }
+
+    @Published var crossfadeDuration: CrossfadeDuration {
+        didSet { defaults.set(crossfadeDuration.rawValue, forKey: Self.crossfadeKey) }
+    }
+
+    @Published var mixWithOtherAudio: Bool {
+        didSet { defaults.set(mixWithOtherAudio, forKey: Self.mixAudioKey) }
+    }
+
+    @Published var authenticatedPlaybackFallback: Bool {
+        didSet { defaults.set(authenticatedPlaybackFallback, forKey: Self.authFallbackKey) }
+    }
+
+    @Published var playbackRate: Float {
+        didSet {
+            let clamped = min(max(playbackRate, 0.5), 2.0)
+            if clamped != playbackRate {
+                playbackRate = clamped
+                return
+            }
+            defaults.set(clamped, forKey: Self.playbackRateKey)
+        }
+    }
+
+    @Published var varispeedEnabled: Bool {
+        didSet { defaults.set(varispeedEnabled, forKey: Self.varispeedKey) }
+    }
+
+    private let defaults: UserDefaults
+    private static let streamingQualityKey = "muso.audio.streamingQuality"
+    private static let downloadQualityKey = "muso.audio.downloadQuality"
+    private static let wifiOnlyDownloadsKey = "muso.downloads.wifiOnly"
+    private static let crossfadeKey = "muso.audio.crossfadeSeconds"
+    private static let mixAudioKey = "muso.audio.mixWithOthers"
+    private static let authFallbackKey = "muso.audio.authFallback"
+    private static let playbackRateKey = "muso.audio.playbackRate"
+    private static let varispeedKey = "muso.audio.varispeed"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.streamingQuality = defaults.string(forKey: Self.streamingQualityKey)
+            .flatMap(AudioQualityPreference.init(rawValue:)) ?? .high
+        self.downloadQuality = defaults.string(forKey: Self.downloadQualityKey)
+            .flatMap(AudioQualityPreference.init(rawValue:)) ?? .high
+        self.wifiOnlyDownloads = defaults.object(forKey: Self.wifiOnlyDownloadsKey) as? Bool ?? false
+        self.crossfadeDuration = CrossfadeDuration(rawValue: defaults.integer(forKey: Self.crossfadeKey)) ?? .off
+        self.mixWithOtherAudio = defaults.object(forKey: Self.mixAudioKey) as? Bool ?? false
+        self.authenticatedPlaybackFallback = defaults.object(forKey: Self.authFallbackKey) as? Bool ?? true
+        let storedRate = defaults.object(forKey: Self.playbackRateKey) as? Float ?? 1.0
+        self.playbackRate = min(max(storedRate, 0.5), 2.0)
+        self.varispeedEnabled = defaults.object(forKey: Self.varispeedKey) as? Bool ?? false
+    }
+}

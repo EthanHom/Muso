@@ -1,6 +1,6 @@
 import Foundation
 
-/// Parses YouTube InnerTube player responses and visitor data for direct, cipher-free audio downloads.
+/// Parses YouTube InnerTube player responses and visitor data for direct, cipher-free audio streams.
 @MainActor
 enum InnerTubeAudioParser {
     nonisolated static func extractVisitorData(fromSwJsData data: Data) -> String? {
@@ -25,7 +25,11 @@ enum InnerTubeAudioParser {
         return visitor
     }
 
-    nonisolated static func parseDownloadableSource(from data: Data, userAgent: String) -> DownloadableAudioSource? {
+    nonisolated static func parseDownloadableSource(
+        from data: Data,
+        userAgent: String,
+        quality: AudioQualityPreference = .high
+    ) -> DownloadableAudioSource? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
@@ -44,6 +48,8 @@ enum InnerTubeAudioParser {
             let url: URL
             let mime: String
             let bitrate: Int
+            let sampleRate: Int?
+            let channels: Int?
             let itag: Int
             let hasAudioMetadata: Bool
             let isDefaultTrack: Bool
@@ -60,26 +66,44 @@ enum InnerTubeAudioParser {
             let avgBitrate = (row["averageBitrate"] as? NSNumber)?.intValue
             let bitrate = avgBitrate ?? (row["bitrate"] as? NSNumber)?.intValue ?? 0
             let itag = (row["itag"] as? NSNumber)?.intValue ?? 0
-            let channels = (row["audioChannels"] as? NSNumber)?.intValue ?? 0
-            let hasAudioMetadata = row["audioQuality"] != nil || channels > 0
+            let channels = (row["audioChannels"] as? NSNumber)?.intValue
+            let sampleRate: Int?
+            if let num = row["audioSampleRate"] as? NSNumber {
+                sampleRate = num.intValue
+            } else if let str = row["audioSampleRate"] as? String {
+                sampleRate = Int(str)
+            } else {
+                sampleRate = nil
+            }
+            let hasAudioMetadata = row["audioQuality"] != nil || (channels ?? 0) > 0
             let audioTrack = row["audioTrack"] as? [String: Any]
             let isDefaultTrack = (audioTrack?["audioIsDefault"] as? Bool) ?? true
             return Candidate(
                 url: url,
                 mime: mime,
                 bitrate: bitrate,
+                sampleRate: sampleRate,
+                channels: channels,
                 itag: itag,
                 hasAudioMetadata: hasAudioMetadata,
                 isDefaultTrack: isDefaultTrack
             )
         }
 
-        // Prefer natively playable audio-only M4A (AAC in MP4 container) at highest bitrate.
+        // Prefer natively playable audio-only M4A (AAC in MP4 container), selected by quality preference.
         let m4aAudio = directCandidates.filter { $0.mime.hasPrefix("audio/mp4") }
         let defaultAudio = m4aAudio.filter(\.isDefaultTrack)
         let audioPool = defaultAudio.isEmpty ? m4aAudio : defaultAudio
-        if let bestAudio = audioPool.max(by: { $0.bitrate < $1.bitrate }) {
-            return DownloadableAudioSource(url: bestAudio.url, fileExtension: "m4a", userAgent: userAgent)
+        if let selected = selectAudioCandidate(from: audioPool, quality: quality, bitrate: \.bitrate) {
+            let info = AudioStreamMetadata(
+                codec: parseCodecName(fromMimeType: selected.mime),
+                container: "M4A",
+                bitrateKbps: selected.bitrate > 0 ? max(1, Int((Double(selected.bitrate) / 1000.0).rounded())) : nil,
+                sampleRateHz: selected.sampleRate,
+                channels: selected.channels,
+                isOffline: false
+            )
+            return DownloadableAudioSource(url: selected.url, fileExtension: "m4a", userAgent: userAgent, audioInfo: info)
         }
 
         // Fallback to lowest-bitrate natively playable progressive MP4 containing audio.
@@ -88,10 +112,47 @@ enum InnerTubeAudioParser {
             return item.hasAudioMetadata || item.itag == 18 || item.itag == 22
         }
         if let smallestMuxed = muxedMP4.min(by: { $0.bitrate < $1.bitrate }) {
-            return DownloadableAudioSource(url: smallestMuxed.url, fileExtension: "mp4", userAgent: userAgent)
+            let info = AudioStreamMetadata(
+                codec: parseCodecName(fromMimeType: smallestMuxed.mime),
+                container: "MP4",
+                bitrateKbps: smallestMuxed.bitrate > 0 ? max(1, Int((Double(smallestMuxed.bitrate) / 1000.0).rounded())) : nil,
+                sampleRateHz: smallestMuxed.sampleRate,
+                channels: smallestMuxed.channels,
+                isOffline: false
+            )
+            return DownloadableAudioSource(url: smallestMuxed.url, fileExtension: "mp4", userAgent: userAgent, audioInfo: info)
         }
 
         return nil
+    }
+
+    nonisolated private static func selectAudioCandidate<T>(
+        from pool: [T],
+        quality: AudioQualityPreference,
+        bitrate: (T) -> Int
+    ) -> T? {
+        guard !pool.isEmpty else { return nil }
+        let sorted = pool.sorted { bitrate($0) < bitrate($1) }
+        switch quality {
+        case .low:
+            return sorted.first
+        case .standard:
+            let target = 128_000
+            return sorted.min { abs(bitrate($0) - target) < abs(bitrate($1) - target) }
+        case .high:
+            return sorted.last
+        }
+    }
+
+    nonisolated static func parseCodecName(fromMimeType mime: String) -> String {
+        let lowered = mime.lowercased()
+        if lowered.contains("mp4a.40.5") { return "HE-AAC" }
+        if lowered.contains("mp4a.40.2") { return "AAC-LC" }
+        if lowered.contains("mp4a") { return "AAC" }
+        if lowered.contains("ec-3") || lowered.contains("ac-3") { return "Dolby Digital" }
+        if lowered.contains("opus") { return "Opus" }
+        if lowered.contains("flac") { return "FLAC" }
+        return "AAC"
     }
 
     nonisolated private static func findVisitorData(in value: Any) -> String? {
@@ -116,39 +177,64 @@ enum InnerTubeAudioParser {
 }
 
 /// Resolves direct progressive audio URLs using YouTube's VISIONOS InnerTube client chain,
-/// avoiding JavaScript signature-cipher failures and the ~1 MB 403 cutoff on iOS/Android clients.
+/// with optional authenticated fallback when public requests are refused.
 actor InnerTubeAudioResolver {
     static let shared = InnerTubeAudioResolver()
 
     private struct ClientProfile: Sendable {
+        let clientName: String
+        let clientId: String
         let clientVersion: String
+        let osName: String
         let osVersion: String
+        let deviceMake: String
+        let deviceModel: String
         let userAgent: String
         let origin: String
     }
 
     private static let profiles: [ClientProfile] = [
         ClientProfile(
+            clientName: "VISIONOS",
+            clientId: "101",
             clientVersion: "1.02",
+            osName: "visionOS",
             osVersion: "2.3.21O5565d",
+            deviceMake: "Apple",
+            deviceModel: "RealityDevice17,1",
             userAgent: "com.google.ios.youtube/1.02 (RealityDevice17,1; U; visionOS 2_3)",
             origin: "https://music.youtube.com"
         ),
         ClientProfile(
+            clientName: "VISIONOS",
+            clientId: "101",
             clientVersion: "1.04",
+            osName: "visionOS",
             osVersion: "26.6.0.23O770",
+            deviceMake: "Apple",
+            deviceModel: "RealityDevice17,1",
             userAgent: "com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; US)",
             origin: "https://music.youtube.com"
         ),
         ClientProfile(
+            clientName: "VISIONOS",
+            clientId: "101",
             clientVersion: "1.02",
+            osName: "visionOS",
             osVersion: "26.5.23O471",
+            deviceMake: "Apple",
+            deviceModel: "RealityDevice17,1",
             userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
             origin: "https://www.youtube.com"
         ),
         ClientProfile(
+            clientName: "VISIONOS",
+            clientId: "101",
             clientVersion: "1.02",
+            osName: "visionOS",
             osVersion: "2.3.21O5565d",
+            deviceMake: "Apple",
+            deviceModel: "RealityDevice17,1",
             userAgent: "com.google.ios.youtube/1.02 (RealityDevice17,1; U; visionOS 2_3)",
             origin: "https://www.youtube.com"
         )
@@ -161,22 +247,46 @@ actor InnerTubeAudioResolver {
         self.session = session
     }
 
-    func downloadableAudioSource(forVideoID videoID: String) async throws -> DownloadableAudioSource? {
+    func downloadableAudioSource(
+        forVideoID videoID: String,
+        quality: AudioQualityPreference = .high,
+        accessToken: String? = nil
+    ) async throws -> DownloadableAudioSource? {
         guard let safeID = DownloadPathSanitizer.sanitizedTrackID(videoID) else {
             throw DownloadError.invalidTrackID
         }
         let visitor = await fetchVisitorDataIfNeeded()
         let region = Locale.current.region?.identifier ?? "US"
 
+        // Always try public anonymous VISIONOS requests first.
         for profile in Self.profiles {
             try Task.checkCancellation()
             if let source = try await requestStream(
                 videoID: safeID,
                 profile: profile,
                 visitorData: visitor,
-                region: region
+                region: region,
+                quality: quality,
+                accessToken: nil
             ) {
                 return source
+            }
+        }
+
+        // Optional authenticated fallback if public requests were refused (e.g., age-restricted).
+        if let accessToken, !accessToken.isEmpty {
+            for profile in Self.profiles.prefix(2) {
+                try Task.checkCancellation()
+                if let source = try await requestStream(
+                    videoID: safeID,
+                    profile: profile,
+                    visitorData: visitor,
+                    region: region,
+                    quality: quality,
+                    accessToken: accessToken
+                ) {
+                    return source
+                }
             }
         }
         return nil
@@ -209,7 +319,9 @@ actor InnerTubeAudioResolver {
         videoID: String,
         profile: ClientProfile,
         visitorData: String?,
-        region: String
+        region: String,
+        quality: AudioQualityPreference,
+        accessToken: String?
     ) async throws -> DownloadableAudioSource? {
         guard let url = URL(string: "\(profile.origin)/youtubei/v1/player?prettyPrint=false"),
               DownloadPathSanitizer.validateHTTPS(url) else {
@@ -217,12 +329,12 @@ actor InnerTubeAudioResolver {
         }
 
         var clientPayload: [String: Any] = [
-            "clientName": "VISIONOS",
+            "clientName": profile.clientName,
             "clientVersion": profile.clientVersion,
-            "osName": "visionOS",
+            "osName": profile.osName,
             "osVersion": profile.osVersion,
-            "deviceMake": "Apple",
-            "deviceModel": "RealityDevice17,1",
+            "deviceMake": profile.deviceMake,
+            "deviceModel": profile.deviceModel,
             "hl": "en",
             "gl": region
         ]
@@ -247,7 +359,7 @@ actor InnerTubeAudioResolver {
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("101", forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(profile.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
         request.setValue(profile.clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
         request.setValue("1", forHTTPHeaderField: "X-Goog-Api-Format-Version")
         request.setValue(profile.origin, forHTTPHeaderField: "Origin")
@@ -255,6 +367,9 @@ actor InnerTubeAudioResolver {
         request.setValue("\(profile.origin)/", forHTTPHeaderField: "Referer")
         if let visitorData {
             request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        }
+        if let accessToken, !accessToken.isEmpty {
+            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         }
 
         do {
@@ -268,7 +383,11 @@ actor InnerTubeAudioResolver {
                let freshVisitor = InnerTubeAudioParser.extractResponseVisitorData(from: data) {
                 cachedVisitorData = freshVisitor
             }
-            return InnerTubeAudioParser.parseDownloadableSource(from: data, userAgent: profile.userAgent)
+            return InnerTubeAudioParser.parseDownloadableSource(
+                from: data,
+                userAgent: profile.userAgent,
+                quality: quality
+            )
         } catch is CancellationError {
             throw CancellationError()
         } catch {

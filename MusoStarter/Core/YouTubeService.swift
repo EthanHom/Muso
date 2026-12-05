@@ -2,6 +2,12 @@ import Foundation
 import YouTubeKit
 
 final class YouTubeService: YouTubeServing {
+    private let accessTokenProvider: (() async throws -> String?)?
+
+    init(accessTokenProvider: (() async throws -> String?)? = nil) {
+        self.accessTokenProvider = accessTokenProvider
+    }
+
     func video(for input: String) async throws -> MusicVideo {
         guard let id = YouTubeVideoInput.videoID(from: input) else {
             throw YouTubeServiceError.invalidVideoLink
@@ -21,33 +27,58 @@ final class YouTubeService: YouTubeServing {
     }
 
     func playableTrack(for video: MusicVideo) async throws -> PlayableTrack {
+        let quality = await MainActor.run { AudioPreferencesStore.shared.streamingQuality }
+        return try await playableTrack(for: video, quality: quality)
+    }
+
+    func playableTrack(for video: MusicVideo, quality: AudioQualityPreference) async throws -> PlayableTrack {
+        let token = await fallbackAccessTokenIfAllowed()
+        // Direct VISIONOS streams honor quality preferences and provide real codec/bitrate metadata.
+        if let direct = try? await InnerTubeAudioResolver.shared.downloadableAudioSource(
+            forVideoID: video.id,
+            quality: quality,
+            accessToken: token
+        ) {
+            try Task.checkCancellation()
+            return playableTrack(video: video, url: direct.url, audioInfo: direct.audioInfo, userAgent: direct.userAgent)
+        }
+        try Task.checkCancellation()
+
         let youtube = YouTube(videoID: video.id, methods: [.local])
-        // YouTubeKit exposes HLS manifests here for some on-demand videos too.
-        // A codec-compatible M4A URL can download successfully yet never become
-        // playable in AVPlayer. Prefer the native segmented streaming manifest.
+        // Fallback to YouTubeKit HLS manifest (adaptive segmented streaming).
         do {
             if let hls = try await youtube.livestreams.first(where: { $0.streamType == .hls }) {
                 try Task.checkCancellation()
-                return playableTrack(video: video, url: hls.url)
+                let info = AudioStreamMetadata(codec: "HLS", container: "HLS", isOffline: false)
+                return playableTrack(video: video, url: hls.url, audioInfo: info, userAgent: nil)
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // Not every video/client offers HLS; retain direct-stream support.
             try Task.checkCancellation()
         }
         let streams = try await youtube.streams.filter { $0.isNativelyPlayable }
         try Task.checkCancellation()
-        // Resolve on each play; extracted stream URLs expire.
         guard let stream = streams.filterAudioOnly().highestAudioBitrateStream()
                 ?? streams.filterVideoAndAudio().lowestResolutionStream() else {
             throw YouTubeServiceError.noPlayableAudio
         }
-        return playableTrack(video: video, url: stream.url)
+        let info = AudioStreamMetadata(codec: "AAC", container: "M4A", isOffline: false)
+        return playableTrack(video: video, url: stream.url, audioInfo: info, userAgent: nil)
     }
 
     func downloadableAudioSource(for video: MusicVideo) async throws -> DownloadableAudioSource {
-        if let direct = try await InnerTubeAudioResolver.shared.downloadableAudioSource(forVideoID: video.id) {
+        let quality = await MainActor.run { AudioPreferencesStore.shared.downloadQuality }
+        return try await downloadableAudioSource(for: video, quality: quality)
+    }
+
+    func downloadableAudioSource(for video: MusicVideo, quality: AudioQualityPreference) async throws -> DownloadableAudioSource {
+        let token = await fallbackAccessTokenIfAllowed()
+        if let direct = try await InnerTubeAudioResolver.shared.downloadableAudioSource(
+            forVideoID: video.id,
+            quality: quality,
+            accessToken: token
+        ) {
             return direct
         }
         try Task.checkCancellation()
@@ -57,11 +88,13 @@ final class YouTubeService: YouTubeServing {
             try Task.checkCancellation()
             if let audioStream = streams.filterAudioOnly().highestAudioBitrateStream() {
                 guard DownloadPathSanitizer.validateHTTPS(audioStream.url) else { throw DownloadError.insecureURL }
-                return DownloadableAudioSource(url: audioStream.url, fileExtension: "m4a")
+                let info = AudioStreamMetadata(codec: "AAC", container: "M4A", isOffline: false)
+                return DownloadableAudioSource(url: audioStream.url, fileExtension: "m4a", audioInfo: info)
             }
             if let muxedStream = streams.filterVideoAndAudio().lowestResolutionStream() {
                 guard DownloadPathSanitizer.validateHTTPS(muxedStream.url) else { throw DownloadError.insecureURL }
-                return DownloadableAudioSource(url: muxedStream.url, fileExtension: "mp4")
+                let info = AudioStreamMetadata(codec: "AAC", container: "MP4", isOffline: false)
+                return DownloadableAudioSource(url: muxedStream.url, fileExtension: "mp4", audioInfo: info)
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -73,8 +106,26 @@ final class YouTubeService: YouTubeServing {
         throw DownloadError.noDownloadableStream
     }
 
-    private func playableTrack(video: MusicVideo, url: URL) -> PlayableTrack {
-        PlayableTrack(id: video.id, title: video.title, artist: video.channelTitle,
-                      artworkURL: video.thumbnailURL, streamURL: url)
+    private func fallbackAccessTokenIfAllowed() async -> String? {
+        let allowed = await MainActor.run { AudioPreferencesStore.shared.authenticatedPlaybackFallback }
+        guard allowed, let provider = accessTokenProvider else { return nil }
+        return try? await provider()
+    }
+
+    private func playableTrack(
+        video: MusicVideo,
+        url: URL,
+        audioInfo: AudioStreamMetadata?,
+        userAgent: String?
+    ) -> PlayableTrack {
+        PlayableTrack(
+            id: video.id,
+            title: video.title,
+            artist: video.channelTitle,
+            artworkURL: video.thumbnailURL,
+            streamURL: url,
+            audioInfo: audioInfo,
+            userAgent: userAgent
+        )
     }
 }
