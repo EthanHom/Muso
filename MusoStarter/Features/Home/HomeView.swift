@@ -54,7 +54,7 @@ struct HomeView: View {
             .sheet(item: $playlistTrack) { track in
                 TrackPlaylistPicker(library: library, track: track)
             }
-            .sheet(isPresented: $showsAccount) { SettingsView(auth: auth, history: history, appearance: appearance, downloads: downloads) }
+            .sheet(isPresented: $showsAccount) { SettingsView(auth: auth, history: history, appearance: appearance, downloads: downloads, trackResume: player.trackResumeStore) }
             .sheet(isPresented: $showsCreatePlaylist) {
                 CreatePlaylistView(library: library) { _ in }
                     .presentationDetents([.medium])

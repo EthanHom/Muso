@@ -7,6 +7,7 @@ struct SettingsView: View {
     @ObservedObject var history: ListeningHistoryStore
     @ObservedObject var appearance: AppearanceStore
     @ObservedObject var downloads: DownloadManager
+    @ObservedObject var trackResume: TrackResumeStore
     var body: some View {
         NavigationStack {
             Form {
@@ -27,6 +28,17 @@ struct SettingsView: View {
                     if !downloads.tracks.isEmpty || !downloads.activeDownloads.isEmpty {
                         Button("Delete all downloads", role: .destructive) {
                             downloads.deleteAllDownloads()
+                        }
+                    }
+                }
+                Section("Playback resume") {
+                    LabeledContent("Saved long-track positions", value: "\(trackResume.points.count)")
+                    Text("Muso remembers your active queue and exact timestamp on relaunch without auto-playing, and saves resume points for tracks 10 minutes or longer.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if !trackResume.points.isEmpty {
+                        Button("Clear saved long-track positions", role: .destructive) {
+                            trackResume.clearAll()
                         }
                     }
                 }

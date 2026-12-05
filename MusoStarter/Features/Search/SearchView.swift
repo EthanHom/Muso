@@ -95,7 +95,7 @@ struct SearchView: View {
             .navigationTitle("Search Music")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button { showsSettings = true } label: { Label("Account", systemImage: "gearshape") } }
-            .sheet(isPresented: $showsSettings) { SettingsView(auth: auth, history: history, appearance: appearance, downloads: downloads) }
+            .sheet(isPresented: $showsSettings) { SettingsView(auth: auth, history: history, appearance: appearance, downloads: downloads, trackResume: player.trackResumeStore) }
             .onDisappear { operation?.cancel() }
         }
     }
