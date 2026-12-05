@@ -421,7 +421,7 @@ private final class BackgroundDownloadDelegate: NSObject, URLSessionDownloadDele
         guard let destination = DownloadPathSanitizer.safeFileURL(in: audioDirectory, fileName: fileName) else {
             onFailed(
                 parsed.videoID,
-                DownloadError.invalidTrackID.localizedDescription,
+                "This track identifier is invalid and cannot be saved.",
                 false
             )
             return
@@ -448,7 +448,7 @@ private final class BackgroundDownloadDelegate: NSObject, URLSessionDownloadDele
                 try? fm.removeItem(at: destination)
                 onFailed(
                     parsed.videoID,
-                    DownloadError.fileWriteFailed.localizedDescription,
+                    "Could not save the downloaded audio file on this device.",
                     false
                 )
                 return
@@ -458,7 +458,7 @@ private final class BackgroundDownloadDelegate: NSObject, URLSessionDownloadDele
             try? fm.removeItem(at: destination)
             onFailed(
                 parsed.videoID,
-                DownloadError.fileWriteFailed.localizedDescription,
+                "Could not save the downloaded audio file on this device.",
                 false
             )
         }
@@ -474,7 +474,7 @@ private final class BackgroundDownloadDelegate: NSObject, URLSessionDownloadDele
         let nsError = error as NSError
         let isCancelled = nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
         let message = isCancelled
-            ? DownloadError.cancelled.localizedDescription
+            ? "Download cancelled."
             : "Download failed. Check your connection and try again."
         onFailed(parsed.videoID, message, isCancelled)
     }

@@ -55,10 +55,11 @@ enum DownloadError: LocalizedError, Equatable {
 }
 
 /// Validates and sanitizes track IDs, extensions, and local file URLs to prevent path traversal.
+@MainActor
 enum DownloadPathSanitizer {
-    private static let allowedExtensions: Set<String> = ["m4a", "mp4", "mp3", "aac", "wav", "caf", "flac"]
+    nonisolated private static let allowedExtensions: Set<String> = ["m4a", "mp4", "mp3", "aac", "wav", "caf", "flac"]
 
-    static func sanitizedTrackID(_ raw: String) -> String? {
+    nonisolated static func sanitizedTrackID(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.count <= 64,
               trimmed != ".", trimmed != "..",
@@ -71,7 +72,7 @@ enum DownloadPathSanitizer {
         return trimmed
     }
 
-    static func sanitizedExtension(_ raw: String?, mimeType: String? = nil) -> String {
+    nonisolated static func sanitizedExtension(_ raw: String?, mimeType: String? = nil) -> String {
         if let mime = mimeType?.lowercased().split(separator: ";").first.map(String.init) {
             switch mime.trimmingCharacters(in: .whitespaces) {
             case "audio/mp4", "audio/x-m4a", "audio/m4a": return "m4a"
@@ -90,7 +91,7 @@ enum DownloadPathSanitizer {
         return "m4a"
     }
 
-    static func safeFileURL(in directory: URL, fileName: String) -> URL? {
+    nonisolated static func safeFileURL(in directory: URL, fileName: String) -> URL? {
         guard !fileName.isEmpty,
               fileName != ".", fileName != "..",
               !fileName.contains("/"), !fileName.contains("\\"), !fileName.contains("\0") else {
@@ -104,7 +105,7 @@ enum DownloadPathSanitizer {
         return candidate
     }
 
-    static func validateHTTPS(_ url: URL) -> Bool {
+    nonisolated static func validateHTTPS(_ url: URL) -> Bool {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https",
               let host = components.host, !host.isEmpty else {
