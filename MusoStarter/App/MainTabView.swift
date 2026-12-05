@@ -74,6 +74,24 @@ struct MainTabView: View {
             showsPlayer = true
             return
         }
+        if url.host == "downloads" {
+            if MusoPlaybackHub.shared.playDownloads(shuffled: true) {
+                showsPlayer = true
+            }
+            return
+        }
+        if url.host == "play",
+           let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let query = components.queryItems?.first(where: { $0.name == "q" })?.value,
+           !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let source = components.queryItems?.first(where: { $0.name == "source" })?.value
+            Task { @MainActor in
+                if await MusoPlaybackHub.shared.playQuery(query, source: source) {
+                    showsPlayer = true
+                }
+            }
+            return
+        }
         guard url.host == "playlist",
               let idString = url.pathComponents.dropFirst().first,
               let id = UUID(uuidString: idString),
@@ -103,6 +121,7 @@ struct MainTabView: View {
                 downloads: downloads,
                 searchResolver: { query in
                     (try? await musicProvider.search(query))?.first
+                        ?? (try? await SoundCloudService.shared.searchTracks(query: query, limit: 5))?.first
                 }
             )
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
@@ -116,6 +135,7 @@ struct MainTabView: View {
                 auth: auth,
                 searchResolver: { query in
                     (try? await musicProvider.search(query))?.first
+                        ?? (try? await SoundCloudService.shared.searchTracks(query: query, limit: 5))?.first
                 }
             )
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
@@ -133,6 +153,29 @@ struct MainTabView: View {
         .tint(HomePalette.coral)
         .onAppear {
             appearance.applyToWindows()
+            MusoPlaybackHub.shared.configure(
+                player: player,
+                library: library,
+                history: history,
+                downloads: downloads,
+                auth: auth,
+                searchTracks: { [musicProvider] query, preferredSource in
+                    if preferredSource == "soundCloud" {
+                        return (try? await SoundCloudService.shared.searchTracks(query: query, limit: 15)) ?? []
+                    }
+                    if preferredSource == "youtube" {
+                        return (try? await musicProvider.search(query)) ?? []
+                    }
+                    let yt = (try? await musicProvider.search(query)) ?? []
+                    if !yt.isEmpty { return yt }
+                    return (try? await SoundCloudService.shared.searchTracks(query: query, limit: 15)) ?? []
+                }
+            )
+            MusoPlaybackHub.shared.onOpenPlayerRequested = { showsPlayer = true }
+            SiriMediaIntentHandler.donateLibraryContext(
+                playlistCount: library.playlists.count,
+                downloadCount: downloads.tracks.count + LocalAudioLibraryStore.shared.tracks.count
+            )
             ListenTogetherService.shared.onReceiveSync = { [weak player] packet in
                 guard let player else { return }
                 let latency = max(0, Date().timeIntervalSince(packet.sentAt))
@@ -165,6 +208,7 @@ struct MainTabView: View {
             home.resetPersonalization()
             search.reset()
             await home.load(signedIn: userID != nil, recent: history.recent)
+            MusoPlaybackHub.shared.notifyStateChanged()
             if !home.liked.isEmpty {
                 YouTubeSyncService.shared.seedLikedVideos(home.liked)
                 if AudioPreferencesStore.shared.autoDownloadLikedSongs {

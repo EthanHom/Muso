@@ -1026,6 +1026,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
                     elapsedTime: elapsedTime
                 )
             }
+            MusoPlaybackHub.shared.notifyStateChanged()
         }
     }
 

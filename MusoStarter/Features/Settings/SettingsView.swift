@@ -135,6 +135,11 @@ struct SettingsView: View {
 
                 Section("Discovery & Integrations") {
                     NavigationLink {
+                        SystemIntegrationsView()
+                    } label: {
+                        Label("Siri, Apple Watch & CarPlay", systemImage: "waveform.circle.fill")
+                    }
+                    NavigationLink {
                         BlockedContentSettingsView()
                     } label: {
                         Label("Blocked Songs & Artists", systemImage: "hand.raised")
