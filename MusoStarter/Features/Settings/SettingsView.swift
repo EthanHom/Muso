@@ -128,7 +128,12 @@ struct SettingsView: View {
                     if let error = auth.errorMessage { Text(error).font(.footnote).foregroundStyle(.red) }
                 }
 
-                Section("Integrations") {
+                Section("Discovery & Integrations") {
+                    NavigationLink {
+                        BlockedContentSettingsView()
+                    } label: {
+                        Label("Blocked Songs & Artists", systemImage: "hand.raised")
+                    }
                     NavigationLink {
                         ScrobblingSettingsView()
                     } label: {
@@ -137,7 +142,14 @@ struct SettingsView: View {
                 }
 
                 Section("Lyrics") {
-                    Text("Lyrics are fetched directly from online providers and saved on this device for offline use. Timed lyrics highlight automatically when available.")
+                    NavigationLink {
+                        LyricsSettingsView()
+                    } label: {
+                        Label("Providers, Priority & Romanization", systemImage: "text.quote")
+                    }
+                    Text("Supports Lrcmux, LRCLIB, YouTube Captions, KuGou, Genius, custom saved lyrics, and automatic romanization.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 if auth.isSignedIn || !history.playEvents.isEmpty {

@@ -29,6 +29,29 @@ struct SearchView: View {
                 List {
                     ForEach(viewModel.rankedResults) { result in
                         switch result {
+                        case .artist(let artist):
+                            NavigationLink {
+                                ArtistDetailView(
+                                    artist: artist,
+                                    player: player,
+                                    library: library,
+                                    downloads: downloads,
+                                    loadProfile: viewModel.artistProfile,
+                                    loadCollectionTracks: viewModel.tracks
+                                )
+                            } label: {
+                                HStack(spacing: 12) {
+                                    MusicArtwork(url: artist.thumbnailURL, symbol: "person.fill")
+                                        .frame(width: 48, height: 48)
+                                        .clipShape(Circle())
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(artist.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        Text(artist.subtitle.isEmpty ? "Artist" : "Artist · \(artist.subtitle)")
+                                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                            }
+                            .disabled(busy)
                         case .collection(let collection):
                             HStack(spacing: 0) {
                                 NavigationLink {
@@ -83,10 +106,10 @@ struct SearchView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .overlay {
-                    if viewModel.results.isEmpty && viewModel.collections.isEmpty && !busy && viewModel.errorMessage == nil {
+                    if viewModel.results.isEmpty && viewModel.collections.isEmpty && viewModel.artists.isEmpty && !busy && viewModel.errorMessage == nil {
                         ContentUnavailableView(viewModel.hasSearched ? "No Results" : "Find Your Music",
                                                systemImage: "magnifyingglass",
-                                               description: Text("Search YouTube for music or paste a video link. Tap a result to play."))
+                                               description: Text("Search YouTube for songs, artists, albums, or paste a video link."))
                     }
                 }
             }

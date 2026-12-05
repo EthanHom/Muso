@@ -23,8 +23,28 @@ final class SDKMusicProvider: YouTubeMusicProviding {
 
     func searchCatalog(_ query: String) async throws -> YouTubeSearchPage {
         let data = try await request("search", body: ["query": query])
-        return YouTubeSearchPage(videos: try await VideoArtistResolver.shared.resolveMissing(MusicResponseParser.videos(from: data)), nextPageToken: nil,
-                                 collections: try MusicCollectionParser.collections(from: data))
+        return YouTubeSearchPage(
+            videos: try await VideoArtistResolver.shared.resolveMissing(MusicResponseParser.videos(from: data)),
+            nextPageToken: nil,
+            collections: try MusicCollectionParser.collections(from: data),
+            artists: (try? MusicCollectionParser.artists(from: data)) ?? []
+        )
+    }
+
+    func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile {
+        let data = try await request("browse", body: ["browseId": artist.id])
+        let raw = try MusicCollectionParser.artistProfile(id: artist.id, fallbackName: artist.name, from: data)
+        let resolvedSongs = (try? await VideoArtistResolver.shared.resolveMissing(raw.topSongs)) ?? raw.topSongs
+        return ArtistProfile(
+            id: raw.id,
+            name: raw.name,
+            description: raw.description,
+            subscribers: raw.subscribers,
+            thumbnailURL: raw.thumbnailURL ?? artist.thumbnailURL,
+            topSongs: resolvedSongs,
+            albums: raw.albums,
+            relatedArtists: raw.relatedArtists
+        )
     }
 
     func tracks(in collection: MusicCollection) async throws -> [MusicVideo] {

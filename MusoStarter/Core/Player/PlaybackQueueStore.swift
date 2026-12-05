@@ -248,6 +248,29 @@ final class PlaybackQueueStore: ObservableObject {
         move(id, to: last.id)
     }
 
+    /// Filters blocked tracks and adaptively re-ranks upcoming entries when autoplay radio is active.
+    func rerankUpcoming(scorer: (MusicVideo) -> Double, isBlocked: (MusicVideo) -> Bool) {
+        let start = min(index + 1, entries.count)
+        guard start < entries.count else { return }
+        let prefix = Array(entries.prefix(start))
+        let upcoming = Array(entries.dropFirst(start)).filter { !isBlocked($0.video) }
+        guard upcoming.count > 1 else {
+            if upcoming.count != entries.count - start {
+                entries = prefix + upcoming
+                save()
+            }
+            return
+        }
+        let ranked = upcoming.enumerated().sorted { lhs, rhs in
+            let lScore = scorer(lhs.element.video) - Double(lhs.offset) * 0.15
+            let rScore = scorer(rhs.element.video) - Double(rhs.offset) * 0.15
+            if abs(lScore - rScore) > 0.05 { return lScore > rScore }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+        entries = prefix + ranked
+        save()
+    }
+
     private func matches(_ lhs: MusicVideo, _ rhs: MusicVideo) -> Bool {
         QueueDeduplicator.isDuplicate(lhs, rhs)
     }

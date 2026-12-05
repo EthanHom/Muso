@@ -9,6 +9,7 @@ final class SearchViewModel: ObservableObject {
     @Published private(set) var isResolvingPlayback = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var collections: [MusicCollection] = []
+    @Published private(set) var artists: [ArtistSummary] = []
     @Published private(set) var results: [MusicVideo] = []
     @Published private(set) var nextPageToken: String?
     @Published private(set) var hasSearched = false
@@ -27,11 +28,13 @@ final class SearchViewModel: ObservableObject {
     }
 
     enum Result: Identifiable {
+        case artist(ArtistSummary)
         case track(MusicVideo)
         case collection(MusicCollection)
 
         var id: String {
             switch self {
+            case .artist(let artist): return "artist:" + artist.id
             case .track(let video): return "track:" + video.id
             case .collection(let collection): return "collection:" + collection.id
             }
@@ -40,15 +43,17 @@ final class SearchViewModel: ObservableObject {
 
     var rankedResults: [Result] {
         let signals = accountSignals.filter { !artistKey($0).isEmpty }
-        let artists = signals.map { artistKey($0) }
+        let listenedArtists = signals.map { artistKey($0) }
         let titles = signals.map { titleWords($0.title) }
-        let items = results.map(Result.track) + collections.map(Result.collection)
+        let items = artists.map(Result.artist) + results.map(Result.track) + collections.map(Result.collection)
         let scored = items.enumerated().map { index, item -> (item: Result, score: Double, index: Int) in
             let score: Double
             switch item {
+            case .artist(let artist):
+                score = relevance(title: artist.name, subtitle: artist.subtitle) + 6
             case .track(let video):
                 score = relevance(title: video.title, subtitle: video.channelTitle)
-                    + min(3, affinity(video, artists: artists, titles: titles))
+                    + min(3, affinity(video, artists: listenedArtists, titles: titles))
             case .collection(let collection):
                 score = relevance(title: collection.title, subtitle: collection.subtitle)
             }
@@ -113,7 +118,7 @@ final class SearchViewModel: ObservableObject {
 
     private var generation = UUID()
     func reset() {
-        generation = UUID(); collections = []; results = []; accountSignals = []; video = nil; nextPageToken = nil; errorMessage = nil; hasSearched = false
+        generation = UUID(); collections = []; artists = []; results = []; accountSignals = []; video = nil; nextPageToken = nil; errorMessage = nil; hasSearched = false
     }
 
     func search(loadMore: Bool = false) async {
@@ -123,6 +128,7 @@ final class SearchViewModel: ObservableObject {
         let request = generation
         if !loadMore, YouTubeVideoInput.videoID(from: text) != nil {
             collections = []
+            artists = []
             results = []
             nextPageToken = nil
             await openVideo()
@@ -138,6 +144,7 @@ final class SearchViewModel: ObservableObject {
         defer { isLoading = false }
         if !loadMore {
             collections = []
+            artists = []
             results = []
             video = nil
             nextPageToken = nil
@@ -151,6 +158,7 @@ final class SearchViewModel: ObservableObject {
             let merged = results + page.videos.filter { ids.insert($0.id).inserted }
             results = merged
             collections += page.collections.filter { item in !collections.contains { $0.id == item.id } }
+            artists += page.artists.filter { item in !artists.contains { $0.id == item.id } }
             nextPageToken = page.nextPageToken
             hasSearched = true
         } catch is CancellationError {
@@ -160,6 +168,11 @@ final class SearchViewModel: ObservableObject {
     func tracks(in collection: MusicCollection) async throws -> [MusicVideo] {
         guard let searchService else { throw MusicDiscoveryError.invalidResponse }
         return try await searchService.tracks(in: collection)
+    }
+
+    func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile {
+        guard let searchService else { throw MusicDiscoveryError.invalidResponse }
+        return try await searchService.artistProfile(for: artist)
     }
 
     func suggestions(for query: String) async throws -> [String] {

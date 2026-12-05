@@ -4,16 +4,19 @@ struct YouTubeSearchPage {
     let videos: [MusicVideo]
     let nextPageToken: String?
     var collections: [MusicCollection] = []
+    var artists: [ArtistSummary] = []
 }
 
 protocol YouTubeSearching {
     func tracks(in collection: MusicCollection) async throws -> [MusicVideo]
+    func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile
     func search(query: String, pageToken: String?) async throws -> YouTubeSearchPage
     func suggestions(query: String) async throws -> [String]
 }
 
 extension YouTubeSearching {
     func tracks(in collection: MusicCollection) async throws -> [MusicVideo] { throw MusicDiscoveryError.invalidResponse }
+    func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile { throw MusicDiscoveryError.invalidResponse }
 }
 
 final class YouTubeSearchService: YouTubeSearching {
@@ -30,6 +33,10 @@ final class YouTubeSearchService: YouTubeSearching {
 
     func tracks(in collection: MusicCollection) async throws -> [MusicVideo] {
         try await provider.tracks(in: collection)
+    }
+
+    func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile {
+        try await provider.artistProfile(for: artist)
     }
 
     func suggestions(query: String) async throws -> [String] {

@@ -26,6 +26,15 @@ struct TrackDetailsMenu: View {
             Button("Add to playlist", systemImage: "text.badge.plus") { showsPlaylists = true }
             Divider()
             DownloadMenuItems(video: video, downloads: downloads)
+            Divider()
+            Button("Don't play this song", systemImage: "hand.raised", role: .destructive) {
+                ContentFilterAndRecsStore.shared.blockTrack(video)
+            }
+            if !video.channelTitle.isEmpty {
+                Button("Block artist", systemImage: "person.slash", role: .destructive) {
+                    ContentFilterAndRecsStore.shared.blockArtist(video.channelTitle)
+                }
+            }
             if let onDelete {
                 Divider()
                 Button("Delete from playlist", systemImage: "trash", role: .destructive, action: onDelete)

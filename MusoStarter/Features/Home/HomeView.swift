@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct HomeView: View {
@@ -8,17 +9,36 @@ struct HomeView: View {
     @ObservedObject var library: LibraryStore
     @ObservedObject var appearance: AppearanceStore
     @ObservedObject var downloads: DownloadManager
+    @ObservedObject private var recs = ContentFilterAndRecsStore.shared
     @State private var playlistTrack: MusicVideo?
     @State private var showsAccount = false
     @State private var showsCreatePlaylist = false
 
-    private var topPicks: [MusicVideo] {
+    private var likedIDs: Set<String> {
+        Set(viewModel.liked.map(\.id)).union(YouTubeSyncService.shared.likedVideoIDs)
+    }
+
+    private var recentIDs: Set<String> {
+        Set(history.recent.map(\.id))
+    }
+
+    private var rawTopPicks: [MusicVideo] {
         viewModel.recommendations.isEmpty ? viewModel.trending : viewModel.recommendations
+    }
+
+    private var topPicks: [MusicVideo] {
+        recs.filterByMood(rawTopPicks, mood: recs.selectedMood, likedIDs: likedIDs, recentIDs: recentIDs)
+    }
+
+    private var discoverNewTracks: [MusicVideo] {
+        let pool = viewModel.recommendations + viewModel.trending
+        return Array(recs.discoverShelf(from: pool, recentIDs: recentIDs, likedIDs: likedIDs).prefix(12))
     }
 
     private var stationSeeds: [MusicVideo] {
         var artists = Set<String>()
-        return Array((history.recent + viewModel.liked + topPicks).filter {
+        let pool = recs.filterBlocked(history.recent + viewModel.liked + topPicks)
+        return Array(pool.filter {
             artists.insert($0.channelTitle.lowercased()).inserted
         }.prefix(12))
     }
@@ -26,8 +46,12 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 32) {
+                LazyVStack(alignment: .leading, spacing: 28) {
+                    moodAndFamiliarityBar
                     topPicksShelf
+                    if !discoverNewTracks.isEmpty {
+                        discoverSomethingNewShelf
+                    }
                     recentShelf
                     playlistShelf
                     stationShelf
@@ -38,7 +62,7 @@ struct HomeView: View {
                         }.padding(.horizontal, 20)
                     }
                 }
-                .padding(.top, 12)
+                .padding(.top, 10)
                 .padding(.bottom, 28)
             }
             .background(HomePalette.screenBackground(pureBlack: appearance.pureBlackDarkMode))
@@ -60,6 +84,61 @@ struct HomeView: View {
                     .presentationDetents([.medium])
             }
         }
+    }
+
+    private var moodAndFamiliarityBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                MusoGlassGroup(enabled: appearance.liquidGlassEnabled, spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(MoodFilter.allCases) { mood in
+                            let selected = recs.selectedMood == mood
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) { recs.selectedMood = mood }
+                            } label: {
+                                Label(mood.rawValue, systemImage: mood.symbolName)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(selected ? .white : .primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .musoGlass(
+                                        enabled: appearance.liquidGlassEnabled,
+                                        in: Capsule(),
+                                        tint: selected ? HomePalette.coral : nil,
+                                        interactive: true,
+                                        fallback: selected ? HomePalette.coral : Color(.secondarySystemBackground)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+
+            if recs.selectedMood == .discover {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Familiarity dial")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(familiarityLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HomePalette.coral)
+                    }
+                    Slider(value: $recs.familiarityLevel, in: 0...1, step: 0.1)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    private var familiarityLabel: String {
+        if recs.familiarityLevel < 0.35 { return "Deep Discovery" }
+        if recs.familiarityLevel > 0.65 { return "Comfort Favorites" }
+        return "Balanced Mix"
     }
 
     private var topPicksShelf: some View {
@@ -104,6 +183,26 @@ struct HomeView: View {
         }
     }
 
+    private var discoverSomethingNewShelf: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            heading("Discover something new", subtitle: "On-device picks tuned to your skips & completions")
+            carousel {
+                ForEach(Array(discoverNewTracks.enumerated()), id: \.element.id) { index, video in
+                    Button { player.playVideos(discoverNewTracks, startAt: index) } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id))
+                                .frame(width: 158, height: 158)
+                            Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                            ArtistName(video: video).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }.frame(width: 158, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { queueActions(video) }
+                }
+            }
+        }
+    }
+
     private var recentShelf: some View {
         VStack(alignment: .leading, spacing: 14) {
             heading("Recently played", subtitle: "Pick up where you left off")
@@ -131,12 +230,13 @@ struct HomeView: View {
             carousel {
                 ForEach(library.playlists) { playlist in
                     NavigationLink {
-                        UserPlaylistView(playlistID: playlist.id, library: library, player: player, downloads: downloads)
+                        UserPlaylistView(playlistID: playlist.id, library: library, player: player, downloads: downloads, auth: auth)
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             MusicArtwork(
                                 url: playlist.tracks.first?.thumbnailURL,
-                                localURL: playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) },
+                                localURL: library.customCoverURL(for: playlist)
+                                    ?? playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.id) },
                                 symbol: "music.note.list"
                             )
                                 .frame(width: 158, height: 158)
@@ -220,6 +320,15 @@ struct HomeView: View {
         Divider()
         Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue(video, next: true) }
         Button("Add to end", systemImage: "text.append") { player.enqueue(video) }
+        Divider()
+        Button("Don't play this song", systemImage: "hand.raised", role: .destructive) {
+            recs.blockTrack(video)
+        }
+        if !video.channelTitle.isEmpty {
+            Button("Block artist", systemImage: "person.slash", role: .destructive) {
+                recs.blockArtist(video.channelTitle)
+            }
+        }
     }
 
     private func refresh() async { await viewModel.load(signedIn: auth.isSignedIn, recent: history.recent) }

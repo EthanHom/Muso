@@ -358,6 +358,19 @@ final class AVPlayerService: PlayerService, ObservableObject {
     }
 
     private func next(automatic: Bool) {
+        if let finishedEntry = queueStore.current {
+            if automatic {
+                ContentFilterAndRecsStore.shared.recordCompletion(finishedEntry.video)
+            } else if elapsedTime > 2 && elapsedTime < 30 && duration > 45 {
+                ContentFilterAndRecsStore.shared.recordSkip(finishedEntry.video)
+                if queueStore.autoplay {
+                    queueStore.rerankUpcoming(
+                        scorer: { ContentFilterAndRecsStore.shared.affinityScore(for: $0) },
+                        isBlocked: { ContentFilterAndRecsStore.shared.isBlocked($0) }
+                    )
+                }
+            }
+        }
         if !automatic {
             resetCrossfadeState()
         }
@@ -404,11 +417,17 @@ final class AVPlayerService: PlayerService, ObservableObject {
         queueStore.clearPlaybackPosition()
 
         if sleepTimer.shouldStopOnTrackEnd(hasMoreTracksInQueue: queueStore.hasNext) {
+            if let entry = queueStore.current {
+                ContentFilterAndRecsStore.shared.recordCompletion(entry.video)
+            }
             pause()
             return
         }
 
         if queueStore.repeatMode == .one {
+            if let entry = queueStore.current {
+                ContentFilterAndRecsStore.shared.recordCompletion(entry.video)
+            }
             resetCrossfadeState()
             player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 Task { @MainActor [weak self] in
