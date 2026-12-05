@@ -30,7 +30,7 @@ struct BackupPlaylist: Identifiable, Codable, Equatable, Sendable {
 
 /// Full library backup container (.musobackup JSON).
 struct MusoLibraryBackup: Codable, Equatable, Sendable {
-    static let currentVersion = 1
+    nonisolated static let currentVersion = 1
 
     let version: Int
     let exportedAt: Date

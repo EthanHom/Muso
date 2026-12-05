@@ -68,9 +68,12 @@ final class SongRecognitionService: ObservableObject {
             return
         }
 
+        // Pause Muso playback so speaker output doesn't interfere with microphone matching.
+        MusoPlaybackHub.shared.pause()
+
         do {
             let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            try audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
             try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
 
             let shSession = SHSession()
@@ -90,10 +93,17 @@ final class SongRecognitionService: ObservableObject {
             self.session = shSession
             self.delegateProxy = proxy
 
+            audioEngine.stop()
+            audioEngine.reset()
             let inputNode = audioEngine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                stopListening()
+                errorMessage = "Microphone audio input is not available right now. Please try again."
+                return
+            }
             inputNode.removeTap(onBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, time in
+            inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, time in
                 shSession.matchStreamingBuffer(buffer, at: time)
             }
             audioEngine.prepare()
@@ -176,7 +186,11 @@ private final class ShazamDelegateProxy: NSObject, SHSessionDelegate, @unchecked
 
     nonisolated func session(_ session: SHSession, didNotFindMatchFor signature: SHSignature, error: Error?) {
         if let error {
-            onFailure(error.localizedDescription)
+            if let shError = error as? SHError, shError.code == .matchAttemptFailed {
+                onFailure("ShazamKit could not authenticate with Apple's Shazam catalog (error 202). Enable the ShazamKit App Service for your Bundle ID in Apple Developer (requires a paid Apple Developer Program provisioning profile) and check your internet connection.")
+            } else {
+                onFailure(error.localizedDescription)
+            }
         }
     }
 }

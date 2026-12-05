@@ -13,6 +13,14 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
     @Published private(set) var isPaired = false
     @Published private(set) var isWatchAppInstalled = false
 
+    var isSupported: Bool {
+        #if canImport(WatchConnectivity)
+        return WCSession.isSupported()
+        #else
+        return false
+        #endif
+    }
+
     #if canImport(WatchConnectivity)
     nonisolated(unsafe) private var session: WCSession?
     #endif
@@ -139,6 +147,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
 
     #if canImport(WatchConnectivity)
     private func refreshSessionFlags(_ session: WCSession) {
+        guard session.activationState == .activated else { return }
         isPaired = session.isPaired
         isWatchAppInstalled = session.isWatchAppInstalled
         isReachable = session.isReachable
@@ -149,14 +158,17 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
 #if canImport(WatchConnectivity)
 extension WatchConnectivityManager: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-        let paired = session.isPaired
-        let installed = session.isWatchAppInstalled
-        let reachable = session.isReachable
+        let isActivated = activationState == .activated
+        let paired = isActivated ? session.isPaired : false
+        let installed = isActivated ? session.isWatchAppInstalled : false
+        let reachable = isActivated ? session.isReachable : false
         Task { @MainActor in
             self.isPaired = paired
             self.isWatchAppInstalled = installed
             self.isReachable = reachable
-            self.publishSnapshot()
+            if isActivated {
+                self.publishSnapshot()
+            }
         }
     }
 

@@ -52,7 +52,7 @@ struct AudioStreamMetadata: Codable, Equatable, Sendable {
     let isOffline: Bool
     let loudnessDb: Double?
 
-    init(
+    nonisolated init(
         codec: String,
         container: String,
         bitrateKbps: Int? = nil,
@@ -70,7 +70,7 @@ struct AudioStreamMetadata: Codable, Equatable, Sendable {
         self.loudnessDb = loudnessDb
     }
 
-    func withOffline(_ offline: Bool) -> AudioStreamMetadata {
+    nonisolated func withOffline(_ offline: Bool) -> AudioStreamMetadata {
         AudioStreamMetadata(
             codec: codec,
             container: container,

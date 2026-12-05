@@ -6,7 +6,7 @@ import Security
 /// Native Keychain helper for sensitive third-party scrobbling tokens (never stored in UserDefaults).
 @MainActor
 enum MusoKeychain {
-    private static let service = "niwong.MusoStarter.credentials"
+    nonisolated private static let service = "niwong.MusoStarter.credentials"
 
     nonisolated static func set(_ value: String, for account: String) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)

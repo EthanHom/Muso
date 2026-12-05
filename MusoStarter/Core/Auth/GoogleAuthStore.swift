@@ -30,17 +30,20 @@ final class GoogleAuthStore: ObservableObject {
     func signIn() async {
         guard !isBusy else { return }
         guard configure() else {
-            errorMessage = "Google sign-in is not configured in this build yet."
+            errorMessage = "Google sign-in is not configured in this build yet. Add your OAuth client ID in Config/Google.local.xcconfig (see GOOGLE_SETUP.md)."
             return
         }
-        guard let presenter = activePresenter() else { return }
+        guard let presenter = activePresenter() else {
+            errorMessage = "Could not open Google sign-in window right now. Please try again."
+            return
+        }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
         do {
-            let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter, hint: nil, additionalScopes: [writeScope])
+            let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter, hint: nil, additionalScopes: [readScope])
             guard hasAnyYouTubeScope(result.user) else {
-                errorMessage = "Allow YouTube access to connect your liked music and sync playlists."
+                errorMessage = "Allow YouTube access to connect your liked music and playlists."
                 GIDSignIn.sharedInstance.signOut()
                 return
             }
@@ -57,7 +60,10 @@ final class GoogleAuthStore: ObservableObject {
             hasWriteScope = true
             return true
         }
-        guard let presenter = activePresenter() else { return false }
+        guard let presenter = activePresenter() else {
+            errorMessage = "Could not open Google permissions window right now. Please try again."
+            return false
+        }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -105,10 +111,22 @@ final class GoogleAuthStore: ObservableObject {
     }
 
     private func activePresenter() -> UIViewController? {
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
-              var presenter = scene.windows.first(where: \.isKeyWindow)?.rootViewController else { return nil }
-        while let presented = presenter.presentedViewController { presenter = presented }
-        return presenter
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let orderedScenes = scenes.sorted { lhs, rhs in
+            let lhsRank = lhs.activationState == .foregroundActive ? 0 : (lhs.activationState == .foregroundInactive ? 1 : 2)
+            let rhsRank = rhs.activationState == .foregroundActive ? 0 : (rhs.activationState == .foregroundInactive ? 1 : 2)
+            return lhsRank < rhsRank
+        }
+        for scene in orderedScenes {
+            let window = scene.windows.first(where: \.isKeyWindow)
+                ?? scene.windows.first(where: { !$0.isHidden && $0.rootViewController != nil })
+                ?? scene.windows.first(where: { $0.rootViewController != nil })
+            if var presenter = window?.rootViewController {
+                while let presented = presenter.presentedViewController { presenter = presented }
+                return presenter
+            }
+        }
+        return nil
     }
 
     private func hasAnyYouTubeScope(_ user: GIDGoogleUser) -> Bool {

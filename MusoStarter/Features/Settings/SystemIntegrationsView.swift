@@ -1,41 +1,45 @@
 import Foundation
 import SwiftUI
-import Intents
+import AppIntents
 
 struct SystemIntegrationsView: View {
     @ObservedObject var watch: WatchConnectivityManager = WatchConnectivityManager.shared
-    @State private var siriStatus: INSiriAuthorizationStatus = INPreferences.siriAuthorizationStatus()
+    @State private var shortcutsRefreshed = false
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("Siri authorization", value: siriStatusLabel)
-                if siriStatus != .authorized {
-                    Button("Enable Siri Voice Control") {
-                        INPreferences.requestSiriAuthorization { status in
-                            Task { @MainActor in
-                                siriStatus = status
-                            }
-                        }
-                    }
+                LabeledContent("Siri App Shortcuts", value: "Ready")
+                ShortcutsLink()
+                Button("Refresh Siri Phrases") {
+                    MusoAppShortcuts.updateAppShortcutParameters()
+                    shortcutsRefreshed = true
+                }
+                if shortcutsRefreshed {
+                    Text("Siri voice phrases refreshed.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Voice commands you can say:")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text("• \"Hey Siri, play Blinding Lights on Muso\"")
-                    Text("• \"Hey Siri, play a song on Muso\"")
-                    Text("• \"Hey Siri, play my workout playlist in Muso\"")
-                    Text("• \"Hey Siri, play my downloads on Muso\"")
-                    Text("• \"Hey Siri, skip song in Muso\"")
+                    Text("• \"Hey Siri, play a song in Muso\"")
+                    Text("• \"Hey Siri, play my downloads in Muso\"")
+                    Text("• \"Hey Siri, pause Muso\"")
+                    Text("• \"Hey Siri, next song in Muso\"")
+                    Text("• \"Hey Siri, shuffle Muso\"")
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             } header: {
                 Text("Siri & Shortcuts")
+            } footer: {
+                Text("Uses native iOS App Shortcuts so Siri works immediately without requiring a paid SiriKit entitlement. Enable Siri in Xcode Signing & Capabilities if you also want legacy SiriKit media requests.")
             }
 
             Section {
+                LabeledContent("WatchConnectivity", value: watch.isSupported ? "Supported" : "Unavailable")
                 LabeledContent("Apple Watch paired", value: watch.isPaired ? "Yes" : "No")
                 LabeledContent("Muso Watch app installed", value: watch.isWatchAppInstalled ? "Yes" : "No")
                 LabeledContent("Live Watch session", value: watch.isReachable ? "Connected" : "Standby")
@@ -61,18 +65,7 @@ struct SystemIntegrationsView: View {
         .navigationTitle("Siri, Watch & CarPlay")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            siriStatus = INPreferences.siriAuthorizationStatus()
             watch.activate()
-        }
-    }
-
-    private var siriStatusLabel: String {
-        switch siriStatus {
-        case .authorized: return "Authorized"
-        case .denied: return "Denied (Check iOS Settings)"
-        case .restricted: return "Restricted"
-        case .notDetermined: return "Not Configured"
-        @unknown default: return "Unknown"
         }
     }
 }

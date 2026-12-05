@@ -6,7 +6,7 @@ struct DownloadableAudioSource: Equatable, Sendable {
     let userAgent: String?
     let audioInfo: AudioStreamMetadata?
 
-    init(
+    nonisolated init(
         url: URL,
         fileExtension: String,
         userAgent: String? = nil,

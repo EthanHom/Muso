@@ -138,6 +138,11 @@ func testWave2To5Features() async {
     let hlsOnlyStream = SoundCloudParser.selectTranscoding(from: [scHLS], quality: .high, requireProgressive: false)
     precondition(hlsOnlyStream == scHLS)
     precondition(SoundCloudParser.extractClientID(fromScriptText: #"var cfg={client_id:"AbCdEfGhIjKlMnOpQrStUvWxYz123456"};"#) == "AbCdEfGhIjKlMnOpQrStUvWxYz123456")
+    precondition(SoundCloudParser.extractClientID(fromScriptText: #"{"client_id":"TestClientId1234567890AbCdEfGhIj"}"#) == "TestClientId1234567890AbCdEfGhIj")
+    precondition(SoundCloudParser.extractClientID(fromScriptText: #"client_id:"abcdefghijklmnopqrstuvwxyz12""#) == "abcdefghijklmnopqrstuvwxyz12")
+    precondition(SoundCloudParser.extractClientID(fromScriptText: #"client_id:"alllowercaseplaceholderwordonly""#) == nil)
+    let htmlScripts = SoundCloudParser.extractScriptURLs(fromHTML: #"<script src="https://a-v2.sndcdn.com/assets/0-abc123.js"></script><script src="https://a-v2.sndcdn.com/assets/1-def456.js"></script><script src="https://a-v2.sndcdn.com/assets/0-abc123.js"></script>"#)
+    precondition(htmlScripts.count == 2 && htmlScripts.last?.absoluteString == "https://a-v2.sndcdn.com/assets/1-def456.js")
 
     let scTrack = MusicVideo(id: "sc_424242", title: "Midnight Mix", channelTitle: "DJ Test", thumbnailURL: nil)
     let scModel = SearchViewModel(

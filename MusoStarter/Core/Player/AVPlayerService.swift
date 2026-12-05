@@ -43,12 +43,25 @@ final class AVPlayerService: PlayerService, ObservableObject {
     var localAudioInfoLookup: ((String) -> AudioStreamMetadata?)?
     var localArtworkLookup: ((String) -> URL?)?
 
+    private struct PreloadedTrackEntry {
+        let track: PlayableTrack
+        let quality: AudioQualityPreference
+        let preferHLS: Bool
+        let resolvedAt: Date
+        var warmItem: AVPlayerItem?
+    }
+
     private var timeObserver: Any?
     private var commandTargets: [(MPRemoteCommand, Any)] = []
     private var sessionObservers: [NSObjectProtocol] = []
     private var artworkTask: Task<Void, Never>?
     private var audioInfoTask: Task<Void, Never>?
     private var readinessWatchdogTask: Task<Void, Never>?
+    private var preloadTask: Task<Void, Never>?
+    private var preloadedTracks: [String: PreloadedTrackEntry] = [:]
+    private let preloadLookaheadCount = 5
+    private let preloadWarmItemCount = 2
+    private let preloadTTL: TimeInterval = 20 * 60
     private var artwork: MPMediaItemArtwork?
     private var loadID = UUID()
     private var resumeAfterInterruption = false
@@ -99,6 +112,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             if let self {
                 AudioEffectsEngine.shared.setHeadTrackingActive(self.effectsStore.spatialAudioEnabled && self.effectsStore.headTrackingEnabled)
                 self.syncAudioMixForCurrentItemIfNeeded()
+                self.invalidatePreloadsAndReschedule()
             }
         }
 
@@ -107,6 +121,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             Task { @MainActor [weak self] in
                 self?.updateNowPlaying()
                 self?.fillRadioQueue()
+                self?.scheduleQueuePreload()
             }
         }.store(in: &cancellables)
 
@@ -124,6 +139,15 @@ final class AVPlayerService: PlayerService, ObservableObject {
             self.sleepVolumeScale = 1.0
             self.applyEffectiveVolume()
         }
+
+        self.preferences.$streamingQuality
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.invalidatePreloadsAndReschedule()
+                }
+            }
+            .store(in: &cancellables)
 
         self.preferences.$playbackRate
             .dropFirst()
@@ -150,7 +174,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             .store(in: &cancellables)
 
         configureRemoteCommands()
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] _ in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.handlePeriodicTick() }
         }
         sessionObservers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
@@ -215,6 +239,8 @@ final class AVPlayerService: PlayerService, ObservableObject {
         radioTask?.cancel()
         artworkTask?.cancel()
         audioInfoTask?.cancel()
+        readinessWatchdogTask?.cancel()
+        preloadTask?.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         for (command, target) in commandTargets { command.removeTarget(target) }
         for observer in sessionObservers { NotificationCenter.default.removeObserver(observer) }
@@ -570,11 +596,28 @@ final class AVPlayerService: PlayerService, ObservableObject {
             isRecoveringStream = false
             isPlayingOffline = localURL.isFileURL
             install(track, resumeAt: targetResumeTime, preservedDuration: preservedDuration)
+            scheduleQueuePreload()
             return
         }
 
         let requestedQuality = preferences.streamingQuality
         let preferHLS = forceHLS || !effectsStore.makeParameters(trackLoudnessDB: nil).isProcessingActive
+
+        if !isRecovery,
+           let preloaded = consumeValidPreload(for: entry.video.id, quality: requestedQuality, preferHLS: preferHLS) {
+            isPreparing = false
+            isRecoveringStream = false
+            isPlayingOffline = preloaded.track.streamURL.isFileURL
+            install(
+                preloaded.track,
+                prewarmedItem: preloaded.warmItem,
+                resumeAt: targetResumeTime,
+                preservedDuration: preservedDuration
+            )
+            scheduleQueuePreload()
+            return
+        }
+
         preparation = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -592,6 +635,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 guard !Task.isCancelled, self.preparationID == request, self.queueStore.current?.id == entry.id else { return }
                 self.isPlayingOffline = track.streamURL.isFileURL
                 self.install(track, resumeAt: targetResumeTime, preservedDuration: preservedDuration)
+                self.scheduleQueuePreload()
             } catch {
                 if !Task.isCancelled && self.preparationID == request {
                     self.errorMessage = error.localizedDescription
@@ -601,22 +645,9 @@ final class AVPlayerService: PlayerService, ObservableObject {
         }
     }
 
-    private func install(_ track: PlayableTrack, resumeAt targetTime: Double? = nil, preservedDuration: Double = 0) {
-        errorMessage = nil
-        player.pause()
-        readinessWatchdogTask?.cancel()
-        let shouldSeekOnReady = (targetTime ?? 0) > 0
-        awaitingInitialSeek = shouldSeekOnReady
-        pendingResumeTime = shouldSeekOnReady ? targetTime : nil
-        pendingResumeTrackID = track.id
-        timeline.update(elapsedTime: shouldSeekOnReady ? (targetTime ?? 0) : 0, duration: preservedDuration)
-        artwork = nil
-        loadID = UUID()
-        artworkTask?.cancel()
-        audioInfoTask?.cancel()
-        currentTrack = track
-        activeAudioInfo = track.audioInfo
+    // MARK: - 5-Song Queue Lookahead Preloader
 
+    private func makePlayerItem(for track: PlayableTrack, forwardBufferSeconds: Double? = nil) -> (AVURLAsset, AVPlayerItem) {
         let asset: AVURLAsset
         if !track.streamURL.isFileURL,
            track.audioInfo?.container != "HLS",
@@ -637,6 +668,159 @@ final class AVPlayerService: PlayerService, ObservableObject {
             case .high:
                 item.preferredPeakBitRate = 0
             }
+            if let forwardBufferSeconds {
+                item.preferredForwardBufferDuration = forwardBufferSeconds
+            }
+        }
+        return (asset, item)
+    }
+
+    private func upcomingOnlineEntries(limit: Int) -> [QueueEntry] {
+        let entries = queueStore.entries
+        guard !entries.isEmpty, queueStore.index >= 0, queueStore.index < entries.count else { return [] }
+
+        var candidates: [QueueEntry] = []
+        var seenVideoIDs: Set<String> = []
+        if let currentID = queueStore.current?.video.id {
+            seenVideoIDs.insert(currentID)
+        }
+
+        let afterCurrent = entries.dropFirst(queueStore.index + 1)
+        let sequence: [QueueEntry]
+        if queueStore.repeatMode == .all {
+            sequence = Array(afterCurrent) + Array(entries.prefix(queueStore.index))
+        } else {
+            sequence = Array(afterCurrent)
+        }
+
+        for entry in sequence {
+            if candidates.count >= limit { break }
+            guard seenVideoIDs.insert(entry.video.id).inserted else { continue }
+            guard entry.localURL == nil, localAudioLookup?(entry.video.id) == nil else { continue }
+            candidates.append(entry)
+        }
+        return candidates
+    }
+
+    private func consumeValidPreload(
+        for trackID: String,
+        quality: AudioQualityPreference,
+        preferHLS: Bool
+    ) -> PreloadedTrackEntry? {
+        guard let cached = preloadedTracks.removeValue(forKey: trackID) else { return nil }
+        guard cached.quality == quality,
+              cached.preferHLS == preferHLS,
+              Date().timeIntervalSince(cached.resolvedAt) < preloadTTL else {
+            return nil
+        }
+        if let item = cached.warmItem, item.status == .failed {
+            var copy = cached
+            copy.warmItem = nil
+            return copy
+        }
+        return cached
+    }
+
+    private func invalidatePreloadsAndReschedule() {
+        preloadTask?.cancel()
+        preloadedTracks.removeAll()
+        scheduleQueuePreload()
+    }
+
+    private func scheduleQueuePreload() {
+        let upcoming = upcomingOnlineEntries(limit: preloadLookaheadCount)
+        let allowedIDs = Set(upcoming.map(\.video.id))
+        let now = Date()
+        let requestedQuality = preferences.streamingQuality
+        let preferHLS = !effectsStore.makeParameters(trackLoudnessDB: nil).isProcessingActive
+
+        // Evict stale or out-of-window preloads to keep memory bounded.
+        preloadedTracks = preloadedTracks.filter { id, entry in
+            allowedIDs.contains(id)
+                && entry.quality == requestedQuality
+                && entry.preferHLS == preferHLS
+                && now.timeIntervalSince(entry.resolvedAt) < preloadTTL
+        }
+
+        // Ensure the top `preloadWarmItemCount` tracks already in cache have warm AVPlayerItems ready.
+        for (idx, entry) in upcoming.prefix(preloadWarmItemCount).enumerated() {
+            if var existing = preloadedTracks[entry.video.id], existing.warmItem == nil {
+                let (_, item) = makePlayerItem(for: existing.track, forwardBufferSeconds: idx == 0 ? 12 : 6)
+                existing.warmItem = item
+                preloadedTracks[entry.video.id] = existing
+            }
+        }
+
+        let missing = upcoming.enumerated().filter { preloadedTracks[$0.element.video.id] == nil }
+        guard !missing.isEmpty else { return }
+
+        preloadTask?.cancel()
+        preloadTask = Task { [weak self] in
+            // Let the currently starting song grab network bandwidth first before warming upcoming queue items.
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self else { return }
+
+            for (offset, entry) in missing {
+                guard !Task.isCancelled else { return }
+                let video = entry.video
+                do {
+                    let track = try await self.resolver.playableTrack(
+                        for: video,
+                        quality: requestedQuality,
+                        preferHLS: preferHLS
+                    )
+                    guard !Task.isCancelled else { return }
+                    let warmItem: AVPlayerItem?
+                    if offset < self.preloadWarmItemCount {
+                        let (_, item) = self.makePlayerItem(for: track, forwardBufferSeconds: offset == 0 ? 12 : 6)
+                        warmItem = item
+                    } else {
+                        warmItem = nil
+                    }
+                    self.preloadedTracks[video.id] = PreloadedTrackEntry(
+                        track: track,
+                        quality: requestedQuality,
+                        preferHLS: preferHLS,
+                        resolvedAt: Date(),
+                        warmItem: warmItem
+                    )
+                } catch {
+                    // Preload failures are non-fatal; track will resolve normally when played.
+                }
+            }
+        }
+    }
+
+    private func install(
+        _ track: PlayableTrack,
+        prewarmedItem: AVPlayerItem? = nil,
+        resumeAt targetTime: Double? = nil,
+        preservedDuration: Double = 0
+    ) {
+        errorMessage = nil
+        player.pause()
+        readinessWatchdogTask?.cancel()
+        let shouldSeekOnReady = (targetTime ?? 0) > 0
+        awaitingInitialSeek = shouldSeekOnReady
+        pendingResumeTime = shouldSeekOnReady ? targetTime : nil
+        pendingResumeTrackID = track.id
+        timeline.update(elapsedTime: shouldSeekOnReady ? (targetTime ?? 0) : 0, duration: preservedDuration)
+        artwork = nil
+        loadID = UUID()
+        artworkTask?.cancel()
+        audioInfoTask?.cancel()
+        currentTrack = track
+        activeAudioInfo = track.audioInfo
+
+        let asset: AVURLAsset
+        let item: AVPlayerItem
+        if let prewarmedItem, let prewarmedAsset = prewarmedItem.asset as? AVURLAsset, prewarmedItem.status != .failed {
+            asset = prewarmedAsset
+            item = prewarmedItem
+            item.audioTimePitchAlgorithm = preferences.varispeedEnabled ? .varispeed : .timeDomain
+            item.preferredForwardBufferDuration = 0
+        } else {
+            (asset, item) = makePlayerItem(for: track)
         }
         player.defaultRate = preferences.playbackRate
 
@@ -662,6 +846,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 case .readyToPlay:
                     self.readinessWatchdogTask?.cancel()
                     self.applyPendingSeekIfNeeded(for: track.id, itemDuration: itemDuration)
+                    self.updateNowPlaying()
                 case .failed:
                     self.readinessWatchdogTask?.cancel()
                     self.awaitingInitialSeek = false
@@ -698,6 +883,9 @@ final class AVPlayerService: PlayerService, ObservableObject {
 
     private func handlePlaybackFailure(_ error: Error?) {
         readinessWatchdogTask?.cancel()
+        if let currentID = queueStore.current?.video.id {
+            preloadedTracks.removeValue(forKey: currentID)
+        }
         // Automatic recovery for expiring / 403 / -12190 remote streams, immediately switching to HLS on retry.
         if let entry = queueStore.current,
            !isPlayingOffline,
@@ -753,11 +941,11 @@ final class AVPlayerService: PlayerService, ObservableObject {
         guard seconds.isFinite, duration > 0 else { return }
         resetCrossfadeState()
         let clamped = min(max(0, seconds), duration)
+        timeline.update(elapsedTime: clamped, duration: duration)
         if player.currentItem == nil {
             guard let entry = queueStore.current else { return }
             pendingResumeTime = clamped > 0 ? clamped : nil
             pendingResumeTrackID = entry.video.id
-            timeline.update(elapsedTime: clamped, duration: duration)
             queueStore.updatePlaybackPosition(clamped, duration: duration, forTrackID: entry.video.id)
             if clamped < PlaybackResumePolicy.longTrackEdgeMarginSeconds {
                 trackResumeStore.clear(trackID: entry.video.id)
@@ -816,9 +1004,29 @@ final class AVPlayerService: PlayerService, ObservableObject {
     }
 
     private func handlePeriodicTick() {
-        updateNowPlaying()
-        if isPlaying, !awaitingInitialSeek, elapsedTime > 3.0 {
-            streamRecoveryAttempts = 0
+        guard currentTrack != nil else { return }
+        let previousDuration = duration
+        if !awaitingInitialSeek {
+            let time = player.currentTime().seconds
+            let length = player.currentItem?.duration.seconds ?? 0
+            let nextDuration = length.isFinite && length > 0 ? length : duration
+            timeline.update(
+                elapsedTime: time.isFinite ? max(0, time) : 0,
+                duration: nextDuration
+            )
+            if previousDuration <= 0 && nextDuration > 0 {
+                updateNowPlaying()
+            }
+        }
+        if isPlaying, !awaitingInitialSeek {
+            persistPlaybackSession(force: false)
+            if elapsedTime > 1, let entry = queueStore.current, entry.localURL == nil, recordedEntryID != entry.id {
+                recordedEntryID = entry.id
+                onPlayed?(entry.video)
+            }
+            if elapsedTime > 3.0 {
+                streamRecoveryAttempts = 0
+            }
         }
         updateCrossfadeIfNeeded()
     }

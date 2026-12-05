@@ -1,5 +1,4 @@
 import SwiftUI
-import GoogleSignInSwift
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
@@ -127,9 +126,28 @@ struct SettingsView: View {
                         }
                     } else {
                         Text("Sign in to connect your liked music, sync likes/playlists, and get personalized picks.")
-                        GoogleSignInButton { Task { await auth.signIn() } }.disabled(auth.isBusy)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button {
+                            Task { await auth.signIn() }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "person.badge.key.fill")
+                                    .foregroundStyle(HomePalette.coral)
+                                Text(auth.isBusy ? "Signing in…" : "Sign in with Google")
+                                    .font(.headline)
+                                Spacer()
+                                if auth.isBusy {
+                                    ProgressView()
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(auth.isBusy)
                     }
-                    if auth.isBusy { ProgressView() }
+                    if auth.isBusy && auth.isSignedIn { ProgressView() }
                     if let error = auth.errorMessage { Text(error).font(.footnote).foregroundStyle(.red) }
                 }
 

@@ -65,18 +65,22 @@ Below is the full chronological breakdown of every feature added on top of `main
 ### Phase 5 (Wave 6) — `5-feature/soundcloud-siri-watch-carplay`
 - **SoundCloud Ad-Free Streaming & Offline Downloading (`SoundCloudService`):**
   - Search SoundCloud's catalog directly via the **All / YouTube / SoundCloud** segmented picker in [SearchView](MusoStarter/Features/Search/SearchView.swift), or paste any `https://soundcloud.com/...` or `on.soundcloud.com/...` track link directly in Search.
-  - Dynamically discovers SoundCloud's public web `client_id` over HTTPS (zero hardcoded secrets) and selects full-length non-snipped **progressive MP3/AAC** streams for ad-free playback (with full 10-band EQ/DSP) and direct background offline downloads via `DownloadManager`, falling back to HLS streaming when only HLS is offered.
+  - Dynamically discovers SoundCloud's public web `client_id` over HTTPS using desktop SPA asset scanning across all `*.sndcdn.com/assets/*.js` bundles (zero hardcoded secrets) and selects full-length non-snipped **progressive MP3/AAC** streams for ad-free playback and direct background offline downloads via `DownloadManager`, falling back to HLS streaming when only HLS is offered.
   - Includes SoundCloud **related-track autoplay radio** (`/tracks/<id>/related`), upgraded `-t500x500` artwork, and compact orange **SC** badges on SoundCloud rows.
 - **Siri Voice Control (`PlaylistIntents`, `SiriMediaIntentHandler`, `MusoPlaybackHub`):**
-  - **Direct Song Playback (`INPlayMediaIntent`):** Say *"Hey Siri, play Blinding Lights on Muso"* or *"Hey Siri, play Daft Punk on Muso"* — handled in-app via `SiriMediaIntentHandler` (no separate Intents Extension required), searching YouTube Music & SoundCloud (with offline fallback) and starting playback immediately.
-  - **App Shortcuts (`AppIntents`):** *"Play a song on Muso"*, *"Play from SoundCloud on Muso"*, *"Play [Playlist] on Muso"*, *"Play my downloads on Muso"*, *"Skip song in Muso"*, plus Shortcuts actions for Play/Pause, Previous, and Toggle Shuffle.
+  - **App Shortcuts (`AppIntents` — zero entitlements required):** *"Play a song in Muso"*, *"Play from SoundCloud in Muso"*, *"Play [Playlist] in Muso"*, *"Play my downloads in Muso"*, *"Pause Muso"*, *"Next song in Muso"*, *"Previous song in Muso"*, and *"Shuffle Muso"* — works out of the box on both free and paid Apple Developer accounts.
+  - **Direct SiriKit Media Requests (`INPlayMediaIntent`):** Optional in-app `SiriMediaIntentHandler` handles *"Hey Siri, play Blinding Lights on Muso"* when the Siri capability is enabled in Xcode.
 - **Apple Watch Companion (`WatchConnectivityManager` + `WatchApp/`):**
   - Built-in Apple Watch **Now Playing** remote controls work automatically via `MPNowPlayingInfoCenter` / `MPRemoteCommandCenter`.
   - Added full bidirectional **`WatchConnectivity`** sync (`WatchConnectivityManager`) pushing live Now Playing state, artwork URL, shuffle/repeat/like flags, Up Next queue, playlists, and offline download counts, and receiving watch commands.
   - Included ready-to-add watchOS SwiftUI companion app source files in [`WatchApp/`](WatchApp/) (`MusoWatchApp.swift`, `WatchSessionClient.swift`, `WatchNowPlayingView.swift`, `WatchPlaylistsView.swift`).
 - **Apple CarPlay Audio (`CarPlaySceneDelegate`):**
   - Full native `CPTemplateApplicationSceneDelegate` wired via `Info.plist` with **Recent**, **Playlists**, **Offline (Downloads & Local Files)**, and **Now Playing** (`CPNowPlayingTemplate` with Shuffle, Repeat, Like, and Up Next) tabs.
-- **Siri, Watch & CarPlay Settings Hub (`SystemIntegrationsView`):** One-tap Siri authorization, live Apple Watch connection status + manual sync button, voice phrase cheatsheet, and CarPlay status under **Account → Discovery & Integrations**.
+- **Siri, Watch & CarPlay Settings Hub (`SystemIntegrationsView`):** Native `ShortcutsLink` for Siri voice phrases (no entitlement crashes), live Apple Watch connection status + manual sync button, voice phrase cheatsheet, and CarPlay status under **Account → Discovery & Integrations**.
+- **Playback Reliability, 5-Song Queue Preloading & Smooth Scrubbing (`AVPlayerService`, `YouTubeService`, `NowPlayingView`):**
+  - **HLS-First Streaming & `-11800 / -12190` Fix:** Uses native Apple HLS AAC (`preferredPeakBitRate` capped per quality setting) by default for instantaneous start & zero `googlevideo` fMP4 throttling, switching to direct M4A when EQ/DSP is actively enabled (with conditional `MTAudioProcessingTap` attachment and an 8-second readiness watchdog that auto-recovers via HLS).
+  - **5-Song Queue Lookahead Preloader:** Automatically resolves the next **5** upcoming online tracks in the queue in the background and pre-warms `AVPlayerItem` buffers for the next **2** tracks so skipping or auto-advancing starts near-instantly.
+  - **Lag-Free Time Scrubber (`PlaybackScrubberView`):** Isolates the timeline observer into a lightweight child view and commits `AVPlayer.seek` once on finger release (instead of every drag frame), paired with a 4 Hz periodic tick that avoids redundant `NowPlayingView` and `MPNowPlayingInfoCenter` updates.
 
 ---
 

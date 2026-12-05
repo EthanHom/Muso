@@ -172,10 +172,6 @@ struct MainTabView: View {
                 }
             )
             MusoPlaybackHub.shared.onOpenPlayerRequested = { showsPlayer = true }
-            SiriMediaIntentHandler.donateLibraryContext(
-                playlistCount: library.playlists.count,
-                downloadCount: downloads.tracks.count + LocalAudioLibraryStore.shared.tracks.count
-            )
             ListenTogetherService.shared.onReceiveSync = { packet in
                 guard let activePlayer = MusoPlaybackHub.shared.player else { return }
                 let latency = max(0, Date().timeIntervalSince(packet.sentAt))

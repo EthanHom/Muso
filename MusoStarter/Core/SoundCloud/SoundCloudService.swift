@@ -229,19 +229,46 @@ enum SoundCloudParser {
 
     nonisolated static func extractClientID(fromScriptText text: String) -> String? {
         let patterns = [
-            #"client_id\s*:\s*["']([A-Za-z0-9]{24,40})["']"#,
-            #"client_id=([A-Za-z0-9]{24,40})"#
+            #"client_id\s*:\s*["']([A-Za-z0-9_-]{24,40})["']"#,
+            #"["']client_id["']\s*:\s*["']([A-Za-z0-9_-]{24,40})["']"#,
+            #"client_id=([A-Za-z0-9_-]{24,40})"#
         ]
         let ns = text as NSString
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            if let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
-               match.numberOfRanges > 1 {
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for match in matches where match.numberOfRanges > 1 {
                 let value = ns.substring(with: match.range(at: 1))
-                if !value.isEmpty { return value }
+                if isPlausibleClientID(value) { return value }
             }
         }
         return nil
+    }
+
+    nonisolated static func isPlausibleClientID(_ candidate: String) -> Bool {
+        guard (24...40).contains(candidate.count) else { return false }
+        let hasLetter = candidate.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) })
+        let hasDigitOrUpper = candidate.unicodeScalars.contains(where: {
+            CharacterSet.decimalDigits.contains($0) || CharacterSet.uppercaseLetters.contains($0)
+        })
+        return hasLetter && hasDigitOrUpper
+    }
+
+    nonisolated static func extractScriptURLs(fromHTML html: String) -> [URL] {
+        guard let regex = try? NSRegularExpression(pattern: #"https://[a-z0-9-]+\.sndcdn\.com/assets/[A-Za-z0-9._/-]+\.js"#) else {
+            return []
+        }
+        let nsHTML = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length))
+        var seen = Set<String>()
+        var urls: [URL] = []
+        for match in matches {
+            let raw = nsHTML.substring(with: match.range)
+            if seen.insert(raw).inserted, let url = URL(string: raw) {
+                urls.append(url)
+            }
+        }
+        return urls
     }
 }
 
@@ -254,7 +281,8 @@ actor SoundCloudService {
     private var clientIDFetchedAt: Date?
     private let clientIDTTL: TimeInterval = 12 * 3600
     private var cachedTranscodings: [String: [SoundCloudTranscoding]] = [:]
-    private static let browserUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    /// Desktop browser UA ensures SoundCloud serves its desktop SPA with a-v2.sndcdn.com/assets/*.js bundles instead of m.soundcloud.com.
+    private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     init(session: URLSession = .shared) {
         self.session = session
@@ -412,7 +440,9 @@ actor SoundCloudService {
 
         var req = URLRequest(url: mediaEndpoint)
         req.timeoutInterval = 15
-        req.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
         let (data, response) = try await session.data(for: req)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -435,7 +465,7 @@ actor SoundCloudService {
         return DownloadableAudioSource(
             url: finalURL,
             fileExtension: selected.fileExtension,
-            userAgent: Self.browserUserAgent,
+            userAgent: Self.desktopUserAgent,
             audioInfo: info
         )
     }
@@ -453,8 +483,10 @@ actor SoundCloudService {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        request.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+        request.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
 
@@ -480,35 +512,81 @@ actor SoundCloudService {
             return cachedClientID
         }
 
-        guard let homeURL = URL(string: "https://soundcloud.com") else {
-            throw SoundCloudError.clientIDUnavailable
+        let landingPages = [
+            "https://soundcloud.com",
+            "https://soundcloud.com/discover"
+        ]
+        var scriptURLs: [URL] = []
+
+        for page in landingPages {
+            guard let pageURL = URL(string: page) else { continue }
+            var req = URLRequest(url: pageURL)
+            req.timeoutInterval = 15
+            req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+            req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+            guard let (htmlData, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let html = String(data: htmlData, encoding: .utf8) else {
+                try Task.checkCancellation()
+                continue
+            }
+            try Task.checkCancellation()
+
+            if let inline = SoundCloudParser.extractClientID(fromScriptText: html) {
+                cachedClientID = inline
+                clientIDFetchedAt = Date()
+                return inline
+            }
+
+            let foundScripts = SoundCloudParser.extractScriptURLs(fromHTML: html)
+            if !foundScripts.isEmpty {
+                scriptURLs = foundScripts
+                break
+            }
         }
-        var homeReq = URLRequest(url: homeURL)
-        homeReq.timeoutInterval = 15
-        homeReq.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
-        let (homeData, homeResp) = try await session.data(for: homeReq)
-        try Task.checkCancellation()
-        guard let http = homeResp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let html = String(data: homeData, encoding: .utf8) else {
+
+        guard !scriptURLs.isEmpty else {
             throw SoundCloudError.clientIDUnavailable
         }
 
-        // Extract SoundCloud's public web bundle script URLs (strictly on a-v2.sndcdn.com).
-        let scriptRegex = try? NSRegularExpression(pattern: #"https://a-v2\.sndcdn\.com/assets/[A-Za-z0-9._-]+\.js"#)
-        let nsHTML = html as NSString
-        let matches = scriptRegex?.matches(in: html, range: NSRange(location: 0, length: nsHTML.length)) ?? []
-        let scriptURLs = matches.compactMap { URL(string: nsHTML.substring(with: $0.range)) }
+        // Scan ALL discovered desktop JS asset bundles (reversed first, since SoundCloud typically places app config late)
+        // in bounded concurrent batches of 4 so we find the client_id quickly regardless of bundle reordering.
+        let ordered = Array(scriptURLs.reversed())
+        let batchSize = 4
+        let urlSession = self.session
+        let ua = Self.desktopUserAgent
 
-        // SoundCloud places the public web client_id near the end of its asset script list.
-        for scriptURL in scriptURLs.reversed().prefix(8) {
-            var scriptReq = URLRequest(url: scriptURL)
-            scriptReq.timeoutInterval = 12
-            scriptReq.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
-            guard let (jsData, jsResp) = try? await session.data(for: scriptReq),
-                  let jsHTTP = jsResp as? HTTPURLResponse, (200..<300).contains(jsHTTP.statusCode),
-                  jsData.count <= 4_000_000,
-                  let jsText = String(data: jsData, encoding: .utf8) else { continue }
-            if let found = SoundCloudParser.extractClientID(fromScriptText: jsText) {
+        for startIndex in stride(from: 0, to: ordered.count, by: batchSize) {
+            try Task.checkCancellation()
+            let endIndex = min(startIndex + batchSize, ordered.count)
+            let batch = Array(ordered[startIndex..<endIndex])
+
+            let batchMatch: String? = await withTaskGroup(of: String?.self) { group in
+                for scriptURL in batch {
+                    group.addTask {
+                        var scriptReq = URLRequest(url: scriptURL)
+                        scriptReq.timeoutInterval = 12
+                        scriptReq.setValue(ua, forHTTPHeaderField: "User-Agent")
+                        guard let (jsData, jsResp) = try? await urlSession.data(for: scriptReq),
+                              let jsHTTP = jsResp as? HTTPURLResponse, (200..<300).contains(jsHTTP.statusCode),
+                              jsData.count <= 6_000_000,
+                              let jsText = String(data: jsData, encoding: .utf8) else {
+                            return nil
+                        }
+                        return SoundCloudParser.extractClientID(fromScriptText: jsText)
+                    }
+                }
+                for await result in group {
+                    if let found = result {
+                        group.cancelAll()
+                        return found
+                    }
+                }
+                return nil
+            }
+
+            if let found = batchMatch {
                 cachedClientID = found
                 clientIDFetchedAt = Date()
                 return found

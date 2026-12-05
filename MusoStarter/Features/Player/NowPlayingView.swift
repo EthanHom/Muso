@@ -24,7 +24,6 @@ struct NowPlayingView: View {
     @ObservedObject private var syncService: YouTubeSyncService = YouTubeSyncService.shared
     @ObservedObject private var customization: PlayerCustomizationStore = PlayerCustomizationStore.shared
     @ObservedObject private var listenTogether: ListenTogetherService = ListenTogetherService.shared
-    @ObservedObject private var timeline: PlaybackTimeline
     @ObservedObject private var sleepTimer: SleepTimerController
     @ObservedObject private var preferences: AudioPreferencesStore
     @ObservedObject private var effects: AudioEffectsStore
@@ -41,7 +40,6 @@ struct NowPlayingView: View {
         self.downloads = downloads
         self.appearance = appearance
         self.auth = auth
-        self.timeline = player.timeline
         self.sleepTimer = player.sleepTimer
         self.preferences = player.preferences
         self.effects = player.effectsStore
@@ -141,7 +139,7 @@ struct NowPlayingView: View {
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showsLyrics) {
                 if let entry = player.queueStore.current {
-                    LyricsView(video: entry.video, timeline: timeline, pureBlackDarkMode: appearance.pureBlackDarkMode)
+                    LyricsView(video: entry.video, timeline: player.timeline, pureBlackDarkMode: appearance.pureBlackDarkMode)
                         .id(entry.video.id)
                         .presentationDetents([.medium, .large])
                         .presentationDragIndicator(.visible)
@@ -270,12 +268,11 @@ struct NowPlayingView: View {
                 Text(saveQueueNotice).font(.footnote).foregroundStyle(HomePalette.coral)
             }
 
-            VStack {
-                Slider(value: Binding(get: { min(timeline.elapsedTime, max(1, timeline.duration)) }, set: { player.seek(to: $0) }), in: 0...max(1, timeline.duration))
-                    .disabled(timeline.duration <= 0 || player.isPreparing).accessibilityLabel("Playback position")
-                HStack { Text(timeLabel(timeline.elapsedTime)); Spacer(); Text(timeline.duration > 0 ? timeLabel(timeline.duration) : "--:--") }
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
+            PlaybackScrubberView(
+                timeline: player.timeline,
+                isPreparing: player.isPreparing,
+                onSeek: { player.seek(to: $0) }
+            )
 
             // Transport controls: Shuffle, Previous, Play/Pause, Next, Repeat
             MusoGlassGroup(enabled: appearance.liquidGlassEnabled, spacing: 14) {
@@ -682,9 +679,87 @@ struct NowPlayingView: View {
         library.setTracks(player.queueStore.entries.map(\.video), for: playlist.id)
         saveQueueNotice = "Saved \(player.queueStore.entries.count) songs to \"\(playlist.name)\"."
     }
+}
 
-    private func timeLabel(_ seconds: Double) -> String {
-        let value = Int(max(0, seconds)); return String(format: "%d:%02d", value / 60, value % 60)
+/// Isolated playback timeline scrubber so timer updates and drag gestures never re-render NowPlayingView's artwork, glass controls, or queue list.
+private struct PlaybackScrubberView: View {
+    @ObservedObject var timeline: PlaybackTimeline
+    let isPreparing: Bool
+    let onSeek: (Double) -> Void
+
+    @State private var isDragging = false
+    @State private var dragValue: Double = 0
+    @State private var pendingCommitValue: Double?
+
+    private var safeDuration: Double {
+        max(1, timeline.duration)
+    }
+
+    private var displayedTime: Double {
+        if isDragging {
+            return min(max(0, dragValue), safeDuration)
+        }
+        if let pending = pendingCommitValue {
+            if abs(timeline.elapsedTime - pending) < 1.2 {
+                return min(max(0, timeline.elapsedTime), safeDuration)
+            }
+            return min(max(0, pending), safeDuration)
+        }
+        return min(max(0, timeline.elapsedTime), safeDuration)
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Slider(
+                value: Binding(
+                    get: { displayedTime },
+                    set: { newValue in
+                        dragValue = newValue
+                        if !isDragging {
+                            pendingCommitValue = newValue
+                            onSeek(newValue)
+                        }
+                    }
+                ),
+                in: 0...safeDuration,
+                onEditingChanged: { editing in
+                    if editing {
+                        isDragging = true
+                        dragValue = displayedTime
+                    } else {
+                        let target = min(max(0, dragValue), safeDuration)
+                        isDragging = false
+                        pendingCommitValue = target
+                        onSeek(target)
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(600))
+                            if pendingCommitValue == target {
+                                pendingCommitValue = nil
+                            }
+                        }
+                    }
+                }
+            )
+            .disabled(timeline.duration <= 0 || isPreparing)
+            .accessibilityLabel("Playback position")
+
+            HStack {
+                Text(Self.formatTime(displayedTime))
+                Spacer()
+                Text(timeline.duration > 0 ? Self.formatTime(timeline.duration) : "--:--")
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private static func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let total = Int(seconds)
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
 
