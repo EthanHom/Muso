@@ -230,6 +230,10 @@ final class AVPlayerService: PlayerService, ObservableObject {
         loadCurrentAndPlay(resumeFromSession: false)
     }
 
+    func playVideo(_ video: MusicVideo) {
+        playVideos([video])
+    }
+
     func playVideos(_ videos: [MusicVideo], startAt index: Int = 0) {
         guard !videos.isEmpty else { return }
         persistPlaybackSession(force: true)
