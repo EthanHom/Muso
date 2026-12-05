@@ -4,6 +4,7 @@ struct LyricsView: View {
     @Environment(\.dismiss) private var dismiss
     let video: MusicVideo
     let timeline: PlaybackTimeline
+    var pureBlackDarkMode = false
     @State private var result: LyricsDocument?
     @State private var message: String?
     @State private var loading = true
@@ -46,7 +47,7 @@ struct LyricsView: View {
                     }
                 }
             }
-            .background(HomePalette.paper)
+            .background(HomePalette.playerBackground(pureBlack: pureBlackDarkMode))
             .navigationTitle("Lyrics")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

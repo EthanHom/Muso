@@ -41,7 +41,7 @@ struct HomeView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 28)
             }
-            .background(Color(.systemBackground))
+            .background(HomePalette.screenBackground(pureBlack: appearance.pureBlackDarkMode))
             .navigationTitle("Home")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -82,7 +82,14 @@ struct HomeView: View {
                                         Image(systemName: "play.fill")
                                             .font(.body).foregroundStyle(.white)
                                             .frame(width: 40, height: 40)
-                                            .background(.black.opacity(0.55), in: Circle())
+                                            .musoGlass(
+                                                enabled: appearance.liquidGlassEnabled,
+                                                in: Circle(),
+                                                tint: .black.opacity(0.35),
+                                                interactive: true,
+                                                clear: true,
+                                                fallback: .black.opacity(0.55)
+                                            )
                                             .padding(12)
                                     }
                                 Text(video.title).font(.headline).lineLimit(2)

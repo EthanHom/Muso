@@ -29,6 +29,16 @@ enum HomePalette {
     /// Static dark stop for artwork placeholder gradients and light-badge foregrounds.
     static let artworkBase = Color(red: 0.11, green: 0.10, blue: 0.10)
 
+    static func screenBackground(pureBlack: Bool) -> Color {
+        guard pureBlack else { return Color(.systemBackground) }
+        return adaptive(light: UIColor.systemBackground, dark: .black)
+    }
+
+    static func playerBackground(pureBlack: Bool) -> Color {
+        guard pureBlack else { return paper }
+        return adaptive(light: UIColor(red: 0.97, green: 0.95, blue: 0.91, alpha: 1), dark: .black)
+    }
+
     private static func adaptive(light: UIColor, dark: UIColor) -> Color {
         Color(uiColor: UIColor { traits in
             traits.userInterfaceStyle == .dark ? dark : light
