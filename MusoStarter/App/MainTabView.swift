@@ -120,8 +120,8 @@ struct MainTabView: View {
                 appearance: appearance,
                 downloads: downloads,
                 searchResolver: { query in
-                    (try? await musicProvider.search(query))?.first
-                        ?? (try? await SoundCloudService.shared.searchTracks(query: query, limit: 5))?.first
+                    if let yt = (try? await musicProvider.search(query))?.first { return yt }
+                    return (try? await SoundCloudService.shared.searchTracks(query: query, limit: 5))?.first
                 }
             )
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
@@ -134,8 +134,8 @@ struct MainTabView: View {
                 history: history,
                 auth: auth,
                 searchResolver: { query in
-                    (try? await musicProvider.search(query))?.first
-                        ?? (try? await SoundCloudService.shared.searchTracks(query: query, limit: 5))?.first
+                    if let yt = (try? await musicProvider.search(query))?.first { return yt }
+                    return (try? await SoundCloudService.shared.searchTracks(query: query, limit: 5))?.first
                 }
             )
                 .modifier(TabSwipeModifier(onSwipe: switchTab))
@@ -176,23 +176,23 @@ struct MainTabView: View {
                 playlistCount: library.playlists.count,
                 downloadCount: downloads.tracks.count + LocalAudioLibraryStore.shared.tracks.count
             )
-            ListenTogetherService.shared.onReceiveSync = { [weak player] packet in
-                guard let player else { return }
+            ListenTogetherService.shared.onReceiveSync = { packet in
+                guard let activePlayer = MusoPlaybackHub.shared.player else { return }
                 let latency = max(0, Date().timeIntervalSince(packet.sentAt))
                 let targetTime = packet.elapsedTime + (packet.isPlaying ? latency : 0)
-                if player.queueStore.current?.video.id != packet.video.id {
-                    player.playVideo(packet.video)
+                if activePlayer.queueStore.current?.video.id != packet.video.id {
+                    activePlayer.playVideo(packet.video)
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(900))
-                        if targetTime > 1 { player.seek(to: targetTime) }
-                        if !packet.isPlaying { player.pause() }
+                        if targetTime > 1 { activePlayer.seek(to: targetTime) }
+                        if !packet.isPlaying { activePlayer.pause() }
                     }
                 } else {
-                    if abs(player.elapsedTime - targetTime) > 2.5 {
-                        player.seek(to: targetTime)
+                    if abs(activePlayer.elapsedTime - targetTime) > 2.5 {
+                        activePlayer.seek(to: targetTime)
                     }
-                    if packet.isPlaying && !player.isPlaying { player.play() }
-                    else if !packet.isPlaying && player.isPlaying { player.pause() }
+                    if packet.isPlaying && !activePlayer.isPlaying { activePlayer.play() }
+                    else if !packet.isPlaying && activePlayer.isPlaying { activePlayer.pause() }
                 }
             }
         }
