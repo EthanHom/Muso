@@ -11,7 +11,7 @@ struct RecognizedSong: Identifiable, Codable, Equatable, Sendable {
     let appleMusicURL: URL?
     let recognizedAt: Date
 
-    init(
+    nonisolated init(
         id: UUID = UUID(),
         title: String,
         artist: String,

@@ -1,6 +1,8 @@
 import Foundation
 import SwiftUI
+import CoreImage
 import CoreImage.CIFilterBuiltins
+import CoreGraphics
 import UIKit
 
 struct ListenTogetherView: View {

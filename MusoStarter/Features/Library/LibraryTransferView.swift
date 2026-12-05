@@ -223,7 +223,9 @@ struct LibraryTransferView: View {
 
     private func buildBackupFile() -> URL? {
         let backup = MusoLibraryBackup(
-            playlists: library.playlists,
+            playlists: library.playlists.map {
+                BackupPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt)
+            },
             playEvents: history.playEvents,
             blockedTrackIDs: Array(ContentFilterAndRecsStore.shared.blockedTrackIDs),
             blockedArtists: Array(ContentFilterAndRecsStore.shared.blockedArtists),
@@ -243,7 +245,10 @@ struct LibraryTransferView: View {
             statusMessage = "Invalid backup JSON file."
             return
         }
-        let added = library.mergeBackupPlaylists(backup.playlists)
+        let converted = backup.playlists.map {
+            UserPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt)
+        }
+        let added = library.mergeBackupPlaylists(converted)
         history.mergeImportedEvents(backup.playEvents)
         ContentFilterAndRecsStore.shared.importBlocked(trackIDs: backup.blockedTrackIDs, artists: backup.blockedArtists)
         LyricsPreferencesStore.shared.importCustomLyrics(backup.customLyrics)

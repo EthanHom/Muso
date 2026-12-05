@@ -135,9 +135,9 @@ final class ListenTogetherService: ObservableObject {
                 }
             },
             onDataReceived: { [weak self] data in
-                guard let packet = try? JSONDecoder().decode(ListenTogetherSyncPacket.self, from: data) else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, self.role == .joined else { return }
+                    guard let self, self.role == .joined,
+                          let packet = try? JSONDecoder().decode(ListenTogetherSyncPacket.self, from: data) else { return }
                     self.onReceiveSync?(packet)
                 }
             }

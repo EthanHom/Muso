@@ -136,7 +136,7 @@ final class YouTubeSyncService: ObservableObject {
         let title: String
     }
 
-    nonisolated private static func rateVideo(videoID: String, rating: String, accessToken: String) async throws {
+    private static func rateVideo(videoID: String, rating: String, accessToken: String) async throws {
         var components = URLComponents(string: "https://www.googleapis.com/youtube/v3/videos/rate")!
         components.queryItems = [
             URLQueryItem(name: "id", value: videoID),
@@ -152,7 +152,7 @@ final class YouTubeSyncService: ObservableObject {
         }
     }
 
-    nonisolated private static func createPlaylist(title: String, accessToken: String) async throws -> String {
+    private static func createPlaylist(title: String, accessToken: String) async throws -> String {
         let url = URL(string: "https://www.googleapis.com/youtube/v3/playlists?part=snippet,status")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -173,7 +173,7 @@ final class YouTubeSyncService: ObservableObject {
         return id
     }
 
-    nonisolated private static func insertPlaylistItem(playlistID: String, videoID: String, accessToken: String) async throws {
+    private static func insertPlaylistItem(playlistID: String, videoID: String, accessToken: String) async throws {
         let url = URL(string: "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -196,7 +196,7 @@ final class YouTubeSyncService: ObservableObject {
         }
     }
 
-    nonisolated private static func fetchUserPlaylists(accessToken: String) async throws -> [RemotePlaylist] {
+    private static func fetchUserPlaylists(accessToken: String) async throws -> [RemotePlaylist] {
         let url = URL(string: "https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=25")!
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
@@ -215,7 +215,7 @@ final class YouTubeSyncService: ObservableObject {
         }
     }
 
-    nonisolated private static func fetchPlaylistTracks(playlistID: String, accessToken: String) async throws -> [MusicVideo] {
+    private static func fetchPlaylistTracks(playlistID: String, accessToken: String) async throws -> [MusicVideo] {
         var components = URLComponents(string: "https://www.googleapis.com/youtube/v3/playlistItems")!
         components.queryItems = [
             URLQueryItem(name: "part", value: "snippet"),

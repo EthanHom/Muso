@@ -14,13 +14,27 @@ struct ImportedTrackSeed: Equatable, Sendable {
     }
 }
 
+struct BackupPlaylist: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let name: String
+    let tracks: [MusicVideo]
+    let createdAt: Date
+
+    nonisolated init(id: UUID = UUID(), name: String, tracks: [MusicVideo] = [], createdAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.tracks = tracks
+        self.createdAt = createdAt
+    }
+}
+
 /// Full library backup container (.musobackup JSON).
 struct MusoLibraryBackup: Codable, Equatable, Sendable {
     static let currentVersion = 1
 
     let version: Int
     let exportedAt: Date
-    let playlists: [UserPlaylist]
+    let playlists: [BackupPlaylist]
     let playEvents: [PlayEvent]
     let blockedTrackIDs: [String]
     let blockedArtists: [String]
@@ -29,7 +43,7 @@ struct MusoLibraryBackup: Codable, Equatable, Sendable {
     nonisolated init(
         version: Int = currentVersion,
         exportedAt: Date = Date(),
-        playlists: [UserPlaylist],
+        playlists: [BackupPlaylist],
         playEvents: [PlayEvent] = [],
         blockedTrackIDs: [String] = [],
         blockedArtists: [String] = [],
@@ -48,7 +62,7 @@ struct MusoLibraryBackup: Codable, Equatable, Sendable {
 /// Pure-Foundation playlist import/export (M3U8, CSV from Spotify/Apple Music) and full JSON backup/restore.
 @MainActor
 enum PlaylistTransferService {
-    nonisolated static func exportM3U(playlistName: String, tracks: [MusicVideo]) -> String {
+    static func exportM3U(playlistName: String, tracks: [MusicVideo]) -> String {
         var lines: [String] = ["#EXTM3U", "#PLAYLIST:\(sanitizeSingleLine(playlistName))"]
         for track in tracks {
             let artist = sanitizeSingleLine(track.channelTitle)
@@ -64,7 +78,7 @@ enum PlaylistTransferService {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    nonisolated static func parseM3U(_ content: String) -> (playlistName: String?, seeds: [ImportedTrackSeed]) {
+    static func parseM3U(_ content: String) -> (playlistName: String?, seeds: [ImportedTrackSeed]) {
         var playlistName: String?
         var seeds: [ImportedTrackSeed] = []
         var pendingTitle = ""
@@ -109,7 +123,7 @@ enum PlaylistTransferService {
         return (playlistName, seeds)
     }
 
-    nonisolated static func exportCSV(tracks: [MusicVideo]) -> String {
+    static func exportCSV(tracks: [MusicVideo]) -> String {
         var lines: [String] = ["Title,Artist,YouTube ID,URL"]
         for track in tracks {
             let url = track.id.hasPrefix("local_") ? "" : "https://music.youtube.com/watch?v=\(track.id)"
@@ -124,7 +138,7 @@ enum PlaylistTransferService {
     }
 
     /// Parses Spotify Exportify, Apple Music, or generic CSV playlists.
-    nonisolated static func parseCSV(_ content: String) -> [ImportedTrackSeed] {
+    static func parseCSV(_ content: String) -> [ImportedTrackSeed] {
         let rows = parseCSVRows(content)
         guard rows.count >= 2 else { return [] }
         let headers = rows[0].map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -163,14 +177,14 @@ enum PlaylistTransferService {
         return seeds
     }
 
-    nonisolated static func encodeBackup(_ backup: MusoLibraryBackup) throws -> Data {
+    static func encodeBackup(_ backup: MusoLibraryBackup) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         return try encoder.encode(backup)
     }
 
-    nonisolated static func decodeBackup(from data: Data) throws -> MusoLibraryBackup {
+    static func decodeBackup(from data: Data) throws -> MusoLibraryBackup {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(MusoLibraryBackup.self, from: data)
