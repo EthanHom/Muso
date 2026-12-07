@@ -3,6 +3,7 @@ import Foundation
 protocol YouTubeMusicProviding {
     func searchCatalog(_ query: String) async throws -> YouTubeSearchPage
     func tracks(in collection: MusicCollection) async throws -> [MusicVideo]
+    func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile
     func search(_ query: String) async throws -> [MusicVideo]
     func suggestions(_ query: String) async throws -> [String]
     func trending() async throws -> [MusicVideo]
@@ -16,6 +17,7 @@ extension YouTubeMusicProviding {
         YouTubeSearchPage(videos: try await search(query), nextPageToken: nil)
     }
     func tracks(in collection: MusicCollection) async throws -> [MusicVideo] { throw MusicDiscoveryError.invalidResponse }
+    func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile { throw MusicDiscoveryError.invalidResponse }
 }
 
 enum MusicDiscoveryError: LocalizedError {

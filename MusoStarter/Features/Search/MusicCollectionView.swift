@@ -30,13 +30,26 @@ struct MusicCollectionView: View {
                 ContentUnavailableView("No playable tracks", systemImage: "music.note.list",
                                        description: Text("This collection may be private or unavailable."))
             } else {
-                Menu { PlaylistQueueActions(player: player, tracks: tracks) } label: {
-                    Label("Queue playlist", systemImage: "text.append")
+                HStack(spacing: 12) {
+                    Menu { PlaylistQueueActions(player: player, tracks: tracks) } label: {
+                        Label("Queue", systemImage: "text.append")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        downloads.downloadAll(tracks)
+                    } label: {
+                        Label("Download All", systemImage: "arrow.down.circle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
                 }
+                .listRowSeparator(.hidden)
                 Section {
                     ForEach(Array(tracks.enumerated()), id: \.offset) { index, video in
                         HStack(spacing: 4) {
-                            Button { player.playCollection(tracks, startingAt: index) } label: {
+                            Button { player.playCollection(tracks, startingAt: index, albumID: collection.kind == .album ? collection.id : nil) } label: {
                                 HStack(spacing: 12) {
                                     Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 28)
                                     MusicVideoRow(

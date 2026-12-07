@@ -203,3 +203,139 @@ enum GeniusHTML {
         return parts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+
+/// Fetches timed captions directly from YouTube's InnerTube `/player` captionTracks (`json3`) over HTTPS.
+@MainActor
+struct YouTubeCaptionsProvider: LyricsProvider {
+    let name = "youtube_captions"
+    let session: URLSession
+
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    func fetch(_ query: LyricsQuery) async throws -> LyricsDocument? {
+        guard query.videoID.count == 11, !query.videoID.hasPrefix("local_") else { return nil }
+        guard let playerURL = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return nil }
+        var req = URLRequest(url: playerURL)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 12
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "videoId": query.videoID,
+            "context": [
+                "client": [
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": Locale.current.language.languageCode?.identifier ?? "en"
+                ]
+            ]
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await session.data(for: req)
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let captions = json["captions"] as? [String: Any],
+              let renderer = captions["playerCaptionsTracklistRenderer"] as? [String: Any],
+              let tracks = renderer["captionTracks"] as? [[String: Any]],
+              !tracks.isEmpty else { return nil }
+
+        // Prefer non-ASR (manual) caption tracks, falling back to any track.
+        let chosen = tracks.first { ($0["kind"] as? String) != "asr" } ?? tracks.first
+        guard let baseURLString = chosen?["baseUrl"] as? String,
+              var components = URLComponents(string: baseURLString),
+              components.scheme == "https" else { return nil }
+        var items = components.queryItems ?? []
+        items.removeAll { $0.name == "fmt" }
+        items.append(URLQueryItem(name: "fmt", value: "json3"))
+        components.queryItems = items
+        guard let captionURL = components.url else { return nil }
+
+        var capReq = URLRequest(url: captionURL)
+        capReq.timeoutInterval = 12
+        let (capData, capResp) = try await session.data(for: capReq)
+        try Task.checkCancellation()
+        guard let capHTTP = capResp as? HTTPURLResponse, (200..<300).contains(capHTTP.statusCode),
+              capData.count <= 4_000_000,
+              let capJSON = try? JSONSerialization.jsonObject(with: capData) as? [String: Any],
+              let events = capJSON["events"] as? [[String: Any]] else { return nil }
+
+        var lines: [TimedLyricLine] = []
+        for event in events {
+            guard let startMs = event["tStartMs"] as? Double,
+                  let segs = event["segs"] as? [[String: Any]] else { continue }
+            let text = segs.compactMap { $0["utf8"] as? String }
+                .joined()
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let durMs = event["dDurationMs"] as? Double
+            let endMs = durMs.map { startMs + max(500, $0) }
+            lines.append(TimedLyricLine(text: text, startTime: startMs, endTime: endMs, words: nil))
+        }
+        guard !lines.isEmpty else { return nil }
+        return LyricsDocument(
+            source: "YouTube Captions",
+            artist: query.artist,
+            title: query.song,
+            lyrics: lines.map(\.text).joined(separator: "\n"),
+            timedLines: lines
+        )
+    }
+}
+
+/// Fetches synced LRC lyrics from KuGou's HTTPS search & download endpoints.
+@MainActor
+struct KuGouProvider: LyricsProvider {
+    let name = "kugou"
+    let http: LyricsHTTP
+
+    func fetch(_ query: LyricsQuery) async throws -> LyricsDocument? {
+        let keyword = [query.artist, query.song].filter { !$0.isEmpty }.joined(separator: " - ")
+        guard !keyword.isEmpty else { return nil }
+        var params: [String: String] = [
+            "ver": "1",
+            "man": "yes",
+            "client": "mobi",
+            "keyword": keyword
+        ]
+        if let duration = query.duration, duration > 0 {
+            params["duration"] = String(Int((duration * 1000).rounded()))
+        }
+        let searchData = try await http.get("https://krcs.kugou.com/search", parameters: params)
+        guard let searchJSON = try? JSONSerialization.jsonObject(with: searchData) as? [String: Any],
+              let candidates = searchJSON["candidates"] as? [[String: Any]],
+              let best = candidates.first,
+              let id = best["id"] as? String,
+              let accessKey = best["accesskey"] as? String else { return nil }
+
+        let dlData = try await http.get(
+            "https://krcs.kugou.com/download",
+            parameters: [
+                "ver": "1",
+                "client": "pc",
+                "id": id,
+                "accesskey": accessKey,
+                "fmt": "lrc",
+                "charset": "utf8"
+            ]
+        )
+        guard let dlJSON = try? JSONSerialization.jsonObject(with: dlData) as? [String: Any],
+              let base64Content = dlJSON["content"] as? String,
+              let rawData = Data(base64Encoded: base64Content),
+              let lrcText = String(data: rawData, encoding: .utf8),
+              !lrcText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+
+        let lines = LRCParser.parse(lrcText, duration: query.duration)
+        let plain = lines.isEmpty ? lrcText : lines.map(\.text).joined(separator: "\n")
+        guard !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return LyricsDocument(
+            source: "kugou",
+            artist: (best["singer"] as? String) ?? query.artist,
+            title: (best["song"] as? String) ?? query.song,
+            lyrics: plain,
+            timedLines: lines
+        )
+    }
+}

@@ -1,10 +1,16 @@
+import Foundation
 import SwiftUI
+import PhotosUI
 
 struct LibraryView: View {
     let tracks: [MusicTrack]
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: AVPlayerService
     @ObservedObject var downloads: DownloadManager
+    @ObservedObject var history: ListeningHistoryStore
+    @ObservedObject var auth: GoogleAuthStore
+    @ObservedObject var localAudio: LocalAudioLibraryStore = LocalAudioLibraryStore.shared
+    var searchResolver: (String) async -> MusicVideo? = { _ in nil }
     @State private var showsCreatePlaylist = false
 
     private var savedTracks: [MusicTrack] { tracks.filter { library.savedTrackIDs.contains($0.id) } }
@@ -12,51 +18,76 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Offline") {
+                Section("Your Library") {
                     NavigationLink {
                         DownloadsView(downloads: downloads, player: player, library: library)
                     } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.title2)
-                                .foregroundStyle(HomePalette.coral)
-                                .frame(width: 40, height: 40)
-                                .background(HomePalette.coral.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Downloads").font(.headline)
-                                if !downloads.activeDownloads.isEmpty {
-                                    Text("\(downloads.tracks.count) downloaded · \(downloads.activeDownloads.count) downloading")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                } else if downloads.tracks.isEmpty {
-                                    Text("Play songs without internet")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Text("\(downloads.tracks.count) songs · \(downloads.formattedStorageSize)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                        }
-                        .padding(.vertical, 2)
+                        libraryHubRow(
+                            symbol: "arrow.down.circle.fill",
+                            tint: HomePalette.coral,
+                            title: "Downloads",
+                            subtitle: downloadsSubtitle
+                        )
+                    }
+
+                    NavigationLink {
+                        LocalFilesView(localAudio: localAudio, player: player, library: library, downloads: downloads)
+                    } label: {
+                        libraryHubRow(
+                            symbol: "folder.fill",
+                            tint: Color.blue,
+                            title: "Local Files",
+                            subtitle: localAudio.tracks.isEmpty
+                                ? "Import MP3, FLAC, M4A, or WAV"
+                                : "\(localAudio.tracks.count) tracks · \(localAudio.formattedStorageSize)"
+                        )
+                    }
+
+                    NavigationLink {
+                        StatsAndRecapView(history: history, player: player, library: library, downloads: downloads)
+                    } label: {
+                        libraryHubRow(
+                            symbol: "chart.bar.fill",
+                            tint: Color.purple,
+                            title: "Stats & Recap",
+                            subtitle: history.playEvents.isEmpty
+                                ? "Listening hours, top tracks & Recap"
+                                : "\(history.playEvents.count) logged plays"
+                        )
+                    }
+
+                    NavigationLink {
+                        LibraryTransferView(
+                            library: library,
+                            history: history,
+                            auth: auth,
+                            searchResolver: searchResolver
+                        )
+                    } label: {
+                        libraryHubRow(
+                            symbol: "arrow.left.arrow.right.circle.fill",
+                            tint: Color.teal,
+                            title: "Import, Export & Sync",
+                            subtitle: "M3U, CSV, YouTube Sync & Full Backup"
+                        )
                     }
                 }
+
                 Section("Playlists") {
                     if library.playlists.isEmpty {
                         ContentUnavailableView("No Playlists Yet", systemImage: "music.note.list",
-                                               description: Text("Create a playlist, then add songs from Search."))
+                                               description: Text("Create a playlist, import M3U/CSV, or add songs from Search."))
                             .listRowBackground(Color.clear)
                     }
                     ForEach(library.playlists) { playlist in
                         NavigationLink {
-                            UserPlaylistView(playlistID: playlist.id, library: library, player: player, downloads: downloads)
+                            UserPlaylistView(playlistID: playlist.id, library: library, player: player, downloads: downloads, auth: auth)
                         } label: {
                             HStack(spacing: 12) {
                                 MusicArtwork(
                                     url: playlist.tracks.first?.thumbnailURL,
-                                    localURL: playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) }
+                                    localURL: library.customCoverURL(for: playlist)
+                                        ?? playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) ?? localAudio.artworkURL(for: $0.id) }
                                 )
                                     .frame(width: 58, height: 58)
                                 VStack(alignment: .leading, spacing: 4) {
@@ -73,11 +104,23 @@ struct LibraryView: View {
                                 }
                             }
                         }
-                        .contextMenu { PlaylistQueueActions(player: player, tracks: playlist.tracks) }
+                        .contextMenu {
+                            PlaylistQueueActions(player: player, tracks: playlist.tracks)
+                            if !playlist.tracks.isEmpty {
+                                Divider()
+                                Button("Download all songs", systemImage: "arrow.down.circle") {
+                                    downloads.downloadAll(playlist.tracks)
+                                }
+                            }
+                        }
                         .swipeActions {
                             Button("Delete", role: .destructive) { library.deletePlaylist(playlist.id) }
                         }
                     }
+                    .onMove { offsets, destination in
+                        library.movePlaylists(fromOffsets: offsets, toOffset: destination)
+                    }
+
                     Button { showsCreatePlaylist = true } label: {
                         Label("Create Playlist", systemImage: "plus")
                     }
@@ -96,6 +139,11 @@ struct LibraryView: View {
             .listStyle(.insetGrouped)
             .navigationTitle("Library")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if library.playlists.count >= 2 {
+                        EditButton()
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showsCreatePlaylist = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Create playlist")
@@ -107,6 +155,34 @@ struct LibraryView: View {
                     .presentationDragIndicator(.visible)
             }
         }
+    }
+
+    private var downloadsSubtitle: String {
+        if !downloads.activeDownloads.isEmpty {
+            return "\(downloads.tracks.count) downloaded · \(downloads.activeDownloads.count) downloading"
+        } else if downloads.tracks.isEmpty {
+            return "Play songs without internet"
+        } else {
+            return "\(downloads.tracks.count) songs · \(downloads.formattedStorageSize)"
+        }
+    }
+
+    private func libraryHubRow(symbol: String, tint: Color, title: String, subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.title2)
+                .foregroundStyle(tint)
+                .frame(width: 40, height: 40)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 2)
     }
 
     private func play(_ track: MusicTrack) {
@@ -188,12 +264,97 @@ struct UserPlaylistView: View {
     @ObservedObject var library: LibraryStore
     @ObservedObject var player: AVPlayerService
     @ObservedObject var downloads: DownloadManager
+    @ObservedObject var auth: GoogleAuthStore
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var statusBanner: String?
+
     private var playlist: UserPlaylist? { library.playlists.first { $0.id == playlistID } }
+    private var duplicateCount: Int { library.duplicateCount(in: playlistID) }
 
     var body: some View {
         Group {
             if let playlist {
                 List {
+                    Section {
+                        HStack(spacing: 16) {
+                            MusicArtwork(
+                                url: playlist.tracks.first?.thumbnailURL,
+                                localURL: library.customCoverURL(for: playlist)
+                                    ?? playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.id) }
+                            )
+                            .frame(width: 88, height: 88)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(playlist.name).font(.title3.bold()).lineLimit(2)
+                                Text("\(playlist.tracks.count) songs").font(.subheadline).foregroundStyle(.secondary)
+                                HStack(spacing: 12) {
+                                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                                        Label("Cover", systemImage: "photo")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    if playlist.customCoverFileName != nil {
+                                        Button("Reset") {
+                                            library.clearCustomCover(for: playlistID)
+                                        }
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+
+                        if let statusBanner {
+                            Text(statusBanner)
+                                .font(.footnote)
+                                .foregroundStyle(HomePalette.coral)
+                        }
+
+                        if !playlist.tracks.isEmpty {
+                            HStack(spacing: 10) {
+                                Button {
+                                    player.playVideos(playlist.tracks)
+                                } label: {
+                                    Label("Play", systemImage: "play.fill")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+
+                                Button {
+                                    downloads.downloadAll(playlist.tracks)
+                                    statusBanner = "Queued \(playlist.tracks.count) tracks for offline download."
+                                } label: {
+                                    Label("Download All", systemImage: "arrow.down.circle")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        if duplicateCount > 0 {
+                            Button {
+                                let removed = library.removeDuplicates(in: playlistID)
+                                statusBanner = "Removed \(removed) duplicate track\(removed == 1 ? "" : "s")."
+                            } label: {
+                                Label("Remove \(duplicateCount) Duplicate\(duplicateCount == 1 ? "" : "s")", systemImage: "wand.and.stars")
+                                    .foregroundStyle(HomePalette.coral)
+                            }
+                        }
+
+                        if auth.isSignedIn && !playlist.tracks.isEmpty {
+                            Button {
+                                Task {
+                                    statusBanner = await YouTubeSyncService.shared.exportPlaylistToYouTube(playlist, auth: auth)
+                                }
+                            } label: {
+                                Label("Upload Playlist to YouTube Music", systemImage: "arrow.up.circle")
+                            }
+                        }
+                    }
+
                     if playlist.tracks.isEmpty {
                         ContentUnavailableView("Playlist Is Empty", systemImage: "music.note.list",
                                                description: Text("Use Search to add songs to this playlist."))
@@ -204,12 +365,16 @@ struct UserPlaylistView: View {
                                     Button { player.playVideos(playlist.tracks, startAt: index) } label: {
                                         MusicVideoRow(
                                             video: video,
-                                            localArtworkURL: downloads.localArtworkURL(for: video.id),
+                                            localArtworkURL: downloads.localArtworkURL(for: video.id)
+                                                ?? LocalAudioLibraryStore.shared.artworkURL(for: video.id),
                                             isDownloaded: downloads.isDownloaded(video.id)
+                                                || LocalAudioLibraryStore.shared.isLocalTrackID(video.id)
                                         )
                                     }
                                         .buttonStyle(.plain)
-                                    DownloadActionButton(video: video, downloads: downloads)
+                                    if !LocalAudioLibraryStore.shared.isLocalTrackID(video.id) {
+                                        DownloadActionButton(video: video, downloads: downloads)
+                                    }
                                     TrackDetailsMenu(video: video, player: player, library: library, downloads: downloads) {
                                         library.removeTrack(video.id, from: playlistID)
                                     }
@@ -222,9 +387,8 @@ struct UserPlaylistView: View {
                             }
                         } header: {
                             HStack {
-                                Text("\(playlist.tracks.count) songs")
+                                Text("Tracks")
                                 Spacer()
-                                Button("Play") { player.playVideos(playlist.tracks) }.disabled(playlist.tracks.isEmpty)
                                 Menu { PlaylistQueueActions(player: player, tracks: playlist.tracks) } label: {
                                     Image(systemName: "text.append")
                                 }.accessibilityLabel("Queue playlist")
@@ -233,6 +397,15 @@ struct UserPlaylistView: View {
                     }
                 }
                 .toolbar { EditButton() }
+                .onChange(of: selectedPhotoItem) { _, newItem in
+                    guard let newItem else { return }
+                    Task {
+                        if let data = try? await newItem.loadTransferable(type: Data.self) {
+                            library.setCustomCover(data, for: playlistID)
+                            statusBanner = "Updated playlist cover."
+                        }
+                    }
+                }
             } else {
                 ContentUnavailableView("Playlist Removed", systemImage: "music.note.list")
             }

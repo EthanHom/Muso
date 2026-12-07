@@ -9,7 +9,10 @@ struct MiniPlayerView: View {
             HStack(spacing: 12) {
                 Button(action: openPlayer) {
                     HStack(spacing: 12) {
-                        MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id)).frame(width: 44, height: 44)
+                        MusicArtwork(
+                            url: video.thumbnailURL,
+                            localURL: downloads.localArtworkURL(for: video.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: video.id)
+                        ).frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(video.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                             Group {
@@ -27,7 +30,7 @@ struct MiniPlayerView: View {
                     }.accessibilityLabel(player.isPlaying ? "Pause" : "Play")
                 }
                 Button { player.next() } label: { Image(systemName: "forward.end.fill").frame(width: 44, height: 44) }
-                    .disabled(!player.queueStore.hasNext && (!player.queueStore.autoplay || player.isPreparing))
+                    .disabled(!player.queueStore.hasNextEffective && (!player.queueStore.autoplay || player.isPreparing))
                     .accessibilityLabel("Next track")
             }.buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 8)
         }

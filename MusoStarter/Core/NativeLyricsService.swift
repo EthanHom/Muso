@@ -30,8 +30,10 @@ final class LyricsDiskCache {
 @MainActor
 final class NativeLyricsService {
     static let shared = NativeLyricsService()
-    private let providers: [any LyricsProvider]
+    private let injectedProviders: [any LyricsProvider]?
+    private let defaultProvidersByID: [LyricsProviderID: any LyricsProvider]
     private let cache: LyricsDiskCache
+    private let preferences: LyricsPreferencesStore
     private struct Flight {
         let generation: UUID
         let task: Task<Void, Never>
@@ -40,15 +42,49 @@ final class NativeLyricsService {
     }
     private var flights: [LyricsQuery: Flight] = [:]
 
-    init(providers: [any LyricsProvider]? = nil, cache: LyricsDiskCache? = nil, session: URLSession = .shared) {
+    init(
+        providers: [any LyricsProvider]? = nil,
+        cache: LyricsDiskCache? = nil,
+        session: URLSession = .shared,
+        preferences: LyricsPreferencesStore? = nil
+    ) {
         let http = LyricsHTTP(session: session)
-        self.providers = providers ?? [LrcmuxProvider(http: http), LRCLIBProvider(http: http), GeniusProvider(http: http)]
+        self.injectedProviders = providers
+        self.defaultProvidersByID = [
+            .lrcmux: LrcmuxProvider(http: http),
+            .lrclib: LRCLIBProvider(http: http),
+            .youtubeCaptions: YouTubeCaptionsProvider(session: session),
+            .kugou: KuGouProvider(http: http),
+            .genius: GeniusProvider(http: http)
+        ]
         self.cache = cache ?? LyricsDiskCache()
+        self.preferences = preferences ?? .shared
     }
 
-    func updates(for query: LyricsQuery, refresh: Bool = false) -> AsyncThrowingStream<LyricsDocument, Error> {
+    private func activeProviders() -> [any LyricsProvider] {
+        if let injectedProviders { return injectedProviders }
+        let ordered = preferences.enabledOrderedProviders.compactMap { defaultProvidersByID[$0] }
+        return ordered.isEmpty ? Array(defaultProvidersByID.values) : ordered
+    }
+
+    func updates(for query: LyricsQuery, refresh: Bool = false, allowCustom: Bool = true) -> AsyncThrowingStream<LyricsDocument, Error> {
         let listener = UUID()
         return AsyncThrowingStream { continuation in
+            if allowCustom, let customText = preferences.customLyrics(for: query.videoID) {
+                let parsedLines = LRCParser.parse(customText, duration: query.duration)
+                let plain = parsedLines.isEmpty ? customText : parsedLines.map(\.text).joined(separator: "\n")
+                let doc = LyricsDocument(
+                    source: "Custom (Saved)",
+                    artist: query.artist,
+                    title: query.song,
+                    lyrics: plain,
+                    timedLines: parsedLines
+                )
+                continuation.yield(doc)
+                continuation.finish()
+                return
+            }
+
             guard !query.artist.isEmpty, !query.song.isEmpty else {
                 continuation.finish(throwing: LyricsError.missingTrack); return
             }
@@ -70,7 +106,7 @@ final class NativeLyricsService {
                 let task = Task { await self.run(query, generation: generation, initial: cached?.result) }
                 flights[query] = Flight(generation: generation, task: task, listeners: [listener: continuation], latest: cached?.result)
             }
-            continuation.onTermination = { _ in
+            continuation.onTermination = { [weak self] _ in
                 Task { @MainActor [weak self] in self?.unsubscribe(listener, query: query) }
             }
         }
@@ -87,23 +123,28 @@ final class NativeLyricsService {
 
     private func run(_ query: LyricsQuery, generation: UUID, initial: LyricsDocument?) async {
         var best = initial
-        await withTaskGroup(of: LyricsDocument?.self) { group in
-            for provider in providers {
+        var bestPriority = Int.max
+        let providers = activeProviders()
+        await withTaskGroup(of: (Int, LyricsDocument?).self) { group in
+            for (priority, provider) in providers.enumerated() {
                 group.addTask {
-                    do { return try await provider.fetch(query) }
-                    catch { return nil }
+                    do { return (priority, try await provider.fetch(query)) }
+                    catch { return (priority, nil) }
                 }
             }
-            for await result in group {
+            for await (priority, result) in group {
                 guard !Task.isCancelled, flights[query]?.generation == generation else { group.cancelAll(); break }
                 guard let result, !result.staticText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                if best == nil || result.quality > best!.quality {
+                let improvesQuality = best == nil || result.quality > best!.quality
+                let beatsPriorityAtSameQuality = best != nil && result.quality == best!.quality && priority < bestPriority
+                if improvesQuality || beatsPriorityAtSameQuality {
                     best = result
+                    bestPriority = priority
                     cache.save(result, for: query)
                     flights[query]?.latest = result
                     for continuation in flights[query]?.listeners.values ?? [:].values { continuation.yield(result) }
                 }
-                if result.quality == 2 { group.cancelAll(); break }
+                if result.quality == 2 && priority == 0 { group.cancelAll(); break }
             }
         }
         guard flights[query]?.generation == generation else { return }

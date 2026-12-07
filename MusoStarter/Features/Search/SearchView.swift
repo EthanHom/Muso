@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 struct SearchView: View {
@@ -8,15 +9,30 @@ struct SearchView: View {
     @ObservedObject var library: LibraryStore
     @ObservedObject var appearance: AppearanceStore
     @ObservedObject var downloads: DownloadManager
+    var searchResolver: (String) async -> MusicVideo? = { _ in nil }
     @State private var operation: Task<Void, Never>?
     @State private var showsSettings = false
+    @State private var showsRecognition = false
     @State private var queueNotice: String?
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                SearchInputView(initialQuery: viewModel.query, accountID: auth.userID, busy: busy, hasSearched: viewModel.hasSearched || viewModel.isLoading, suggestions: viewModel.suggestions, onClear: clearSearch, onSearch: search)
+                SearchInputView(initialQuery: viewModel.query, accountID: auth.userID, busy: busy, hasSearched: viewModel.hasSearched || viewModel.isLoading, liquidGlassEnabled: appearance.liquidGlassEnabled, suggestions: viewModel.suggestions, onClear: clearSearch, onSearch: search)
                     .id(auth.userID ?? "guest")
+                Picker("Source", selection: $viewModel.source) {
+                    ForEach(SearchViewModel.SearchSource.allCases) { source in
+                        Text(source.rawValue).tag(source)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: viewModel.source) { _, _ in
+                    let trimmed = viewModel.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        operation?.cancel()
+                        operation = Task { await viewModel.search() }
+                    }
+                }
                 if busy { ProgressView(viewModel.isLoading ? "Searching…" : "Preparing audio…") }
                 if let error = viewModel.errorMessage ?? player.errorMessage {
                     Text(error).font(.footnote).foregroundStyle(.red)
@@ -29,6 +45,29 @@ struct SearchView: View {
                 List {
                     ForEach(viewModel.rankedResults) { result in
                         switch result {
+                        case .artist(let artist):
+                            NavigationLink {
+                                ArtistDetailView(
+                                    artist: artist,
+                                    player: player,
+                                    library: library,
+                                    downloads: downloads,
+                                    loadProfile: viewModel.artistProfile,
+                                    loadCollectionTracks: viewModel.tracks
+                                )
+                            } label: {
+                                HStack(spacing: 12) {
+                                    MusicArtwork(url: artist.thumbnailURL, symbol: "person.fill")
+                                        .frame(width: 48, height: 48)
+                                        .clipShape(Circle())
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(artist.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        Text(artist.subtitle.isEmpty ? "Artist" : "Artist · \(artist.subtitle)")
+                                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
+                            }
+                            .disabled(busy)
                         case .collection(let collection):
                             HStack(spacing: 0) {
                                 NavigationLink {
@@ -81,21 +120,37 @@ struct SearchView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
                 .overlay {
-                    if viewModel.results.isEmpty && viewModel.collections.isEmpty && !busy && viewModel.errorMessage == nil {
+                    if viewModel.results.isEmpty && viewModel.collections.isEmpty && viewModel.artists.isEmpty && !busy && viewModel.errorMessage == nil {
                         ContentUnavailableView(viewModel.hasSearched ? "No Results" : "Find Your Music",
                                                systemImage: "magnifyingglass",
-                                               description: Text("Search YouTube for music or paste a video link. Tap a result to play."))
+                                               description: Text("Search YouTube for songs, artists, albums, or paste a video link."))
                     }
                 }
             }
             .padding()
-            .background(Color(.systemBackground))
+            .background(HomePalette.screenBackground(pureBlack: appearance.pureBlackDarkMode))
             .sensoryFeedback(.success, trigger: queueNotice)
             .navigationTitle("Search Music")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button { showsSettings = true } label: { Label("Account", systemImage: "gearshape") } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showsRecognition = true } label: {
+                        Label("Identify Song", systemImage: "shazam.logo.fill")
+                    }
+                    .accessibilityLabel("Identify nearby song with Shazam")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showsSettings = true } label: { Label("Account", systemImage: "gearshape") }
+                }
+            }
             .sheet(isPresented: $showsSettings) { SettingsView(auth: auth, history: history, appearance: appearance, downloads: downloads, trackResume: player.trackResumeStore) }
+            .sheet(isPresented: $showsRecognition) {
+                SongRecognitionView(player: player, library: library, searchResolver: searchResolver)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
             .onDisappear { operation?.cancel() }
         }
     }
@@ -129,16 +184,18 @@ private struct SearchInputView: View {
     @FocusState private var isFocused: Bool
     let busy: Bool
     let hasSearched: Bool
+    let liquidGlassEnabled: Bool
     private var compact: Bool { hasSearched && !isFocused }
     let suggestions: (String) async throws -> [String]
     let onClear: () -> Void
     let onSearch: (String) -> Void
 
-    init(initialQuery: String, accountID: String?, busy: Bool, hasSearched: Bool, suggestions: @escaping (String) async throws -> [String], onClear: @escaping () -> Void, onSearch: @escaping (String) -> Void) {
+    init(initialQuery: String, accountID: String?, busy: Bool, hasSearched: Bool, liquidGlassEnabled: Bool, suggestions: @escaping (String) async throws -> [String], onClear: @escaping () -> Void, onSearch: @escaping (String) -> Void) {
         _query = State(initialValue: initialQuery)
         _storedSearches = AppStorage(wrappedValue: "[]", "muso.recentSearches.\(accountID ?? "guest")")
         self.busy = busy
         self.hasSearched = hasSearched
+        self.liquidGlassEnabled = liquidGlassEnabled
         self.suggestions = suggestions
         self.onClear = onClear
         self.onSearch = onSearch
@@ -164,64 +221,74 @@ private struct SearchInputView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    TextField("Songs, albums, playlists, or video link", text: $query)
-                        .textFieldStyle(.plain)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.search)
-                        .focused($isFocused)
-                        .onSubmit { submit(query) }
-                        .font(.subheadline)
-                        .frame(minHeight: compact ? 44 : 56)
-                        .accessibilityLabel("Search music")
-                    Button {
-                        query = ""
-                        suggestedTerms = []
-                        isSuggesting = false
-                        Task { @MainActor in
-                            await Task.yield()
-                            onClear()
-                        }
-                    } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear search")
-                        .opacity(query.isEmpty ? 0 : 1)
-                        .disabled(query.isEmpty)
-                        .accessibilityHidden(query.isEmpty)
-                }
-                .padding(.horizontal, 16)
-                .background {
-                    RoundedRectangle(cornerRadius: 22)
-                        .fill(Color(.secondarySystemBackground))
-                        .onTapGesture { isFocused = true }
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22)
-                        .strokeBorder(isFocused ? HomePalette.coral : Color(.separator), lineWidth: isFocused ? 2 : 1)
-                        .allowsHitTesting(false)
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 22))
+            MusoGlassGroup(enabled: liquidGlassEnabled, spacing: 12) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        TextField("Songs, artists, YouTube or SoundCloud link", text: $query)
+                            .textFieldStyle(.plain)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.search)
+                            .focused($isFocused)
+                            .onSubmit { submit(query) }
+                            .font(.subheadline)
+                            .frame(minHeight: compact ? 44 : 56)
+                            .accessibilityLabel("Search music")
+                        Button {
+                            query = ""
+                            suggestedTerms = []
+                            isSuggesting = false
+                            Task { @MainActor in
+                                await Task.yield()
+                                onClear()
+                            }
+                        } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Clear search")
+                            .opacity(query.isEmpty ? 0 : 1)
+                            .disabled(query.isEmpty)
+                            .accessibilityHidden(query.isEmpty)
+                    }
+                    .padding(.horizontal, 16)
+                    .musoGlass(
+                        enabled: liquidGlassEnabled,
+                        in: RoundedRectangle(cornerRadius: 22),
+                        interactive: true,
+                        fallback: Color(.secondarySystemBackground)
+                    )
+                    .onTapGesture { isFocused = true }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 22)
+                            .strokeBorder(isFocused ? HomePalette.coral : Color(.separator).opacity(liquidGlassEnabled ? 0.35 : 1), lineWidth: isFocused ? 2 : 1)
+                            .allowsHitTesting(false)
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 22))
 
-                Button { submit(query) } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.title3.weight(.semibold))
-                        .frame(width: compact ? 44 : 56, height: compact ? 44 : 56)
+                    Button { submit(query) } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.title3.weight(.semibold))
+                            .frame(width: compact ? 44 : 56, height: compact ? 44 : 56)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white)
+                    .musoGlass(
+                        enabled: liquidGlassEnabled,
+                        in: RoundedRectangle(cornerRadius: 22),
+                        tint: HomePalette.coral,
+                        interactive: true,
+                        fallback: HomePalette.coral
+                    )
+                    .opacity(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
+                    .disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Search")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .background(HomePalette.coral, in: RoundedRectangle(cornerRadius: 22))
-                .opacity(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
-                .disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Search")
             }
 
             if isFocused && !suggestionQuery.isEmpty {

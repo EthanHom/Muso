@@ -2,10 +2,16 @@ import Foundation
 import AVFAudio
 
 enum AudioSessionManager {
-    static func configureForPlayback() {
+    @MainActor
+    static func configureForPlayback(mixWithOthers: Bool? = nil) {
+        let shouldMix = mixWithOthers ?? AudioPreferencesStore.shared.mixWithOtherAudio
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.allowAirPlay])
+            var options: AVAudioSession.CategoryOptions = [.allowAirPlay]
+            if shouldMix {
+                options.insert(.mixWithOthers)
+            }
+            try session.setCategory(.playback, mode: .default, options: options)
             try session.setActive(true)
         } catch {
             #if DEBUG

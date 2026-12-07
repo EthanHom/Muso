@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Network
 
 @MainActor
 final class DownloadManager: ObservableObject {
@@ -11,23 +12,29 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var pendingVideos: [String: MusicVideo] = [:]
 
     private let store: DownloadMetadataStore
-    private let resolver: YouTubeServing
+    private var resolver: YouTubeServing
+    private let preferences: AudioPreferencesStore
     private let artworkSession: URLSession
     private var downloadSession: URLSession!
     private var delegateBridge: BackgroundDownloadDelegate!
     private var preparationTasks: [String: Task<Void, Never>] = [:]
     private var activeTasks: [String: URLSessionDownloadTask] = [:]
+    private var pendingAudioInfo: [String: AudioStreamMetadata] = [:]
     private var backgroundCompletionHandlers: [String: () -> Void] = [:]
+    private let pathMonitor = NWPathMonitor()
+    private var isOnExpensiveNetwork = false
 
     init(
         store: DownloadMetadataStore? = nil,
         resolver: YouTubeServing? = nil,
+        preferences: AudioPreferencesStore? = nil,
         sessionConfiguration: URLSessionConfiguration? = nil,
         artworkSession: URLSession = .shared
     ) {
         let metadataStore = store ?? DownloadMetadataStore()
         self.store = metadataStore
         self.resolver = resolver ?? YouTubeService()
+        self.preferences = preferences ?? AudioPreferencesStore.shared
         self.artworkSession = artworkSession
 
         let loaded = metadataStore.loadTracks()
@@ -84,7 +91,18 @@ final class DownloadManager: ObservableObject {
             config = background
         }
         self.downloadSession = URLSession(configuration: config, delegate: bridge, delegateQueue: nil)
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let expensive = path.isExpensive || path.isConstrained
+            Task { @MainActor [weak self] in
+                self?.isOnExpensiveNetwork = expensive
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "muso.downloads.network"))
         restoreInFlightTasks()
+    }
+
+    func configureResolver(_ resolver: YouTubeServing) {
+        self.resolver = resolver
     }
 
     var activeDownloads: [MusicVideo] {
@@ -121,6 +139,15 @@ final class DownloadManager: ObservableObject {
         return url
     }
 
+    func localAudioInfo(for videoID: String) -> AudioStreamMetadata? {
+        guard let track = tracks.first(where: { $0.id == videoID }) else { return nil }
+        if let info = track.audioInfo {
+            return info.withOffline(true)
+        }
+        let ext = URL(fileURLWithPath: track.audioFileName).pathExtension.uppercased()
+        return AudioStreamMetadata(codec: "AAC", container: ext.isEmpty ? "M4A" : ext, isOffline: true)
+    }
+
     func localArtworkURL(for videoID: String) -> URL? {
         guard let track = tracks.first(where: { $0.id == videoID }) else { return nil }
         return store.artworkURL(for: track)
@@ -138,6 +165,10 @@ final class DownloadManager: ObservableObject {
         if let current = states[safeID], current.isActive {
             return
         }
+        if preferences.wifiOnlyDownloads && isOnExpensiveNetwork {
+            states[safeID] = .failed(DownloadError.wifiRequired.localizedDescription)
+            return
+        }
 
         let resolvedArtist = VideoArtistResolver.shared.artist(for: video)
         let normalizedVideo = MusicVideo(
@@ -149,16 +180,20 @@ final class DownloadManager: ObservableObject {
         pendingVideos[safeID] = normalizedVideo
         store.savePendingVideos(pendingVideos)
         states[safeID] = .preparing
+        let targetQuality = preferences.downloadQuality
 
         preparationTasks[safeID]?.cancel()
         preparationTasks[safeID] = Task { [weak self] in
             guard let self else { return }
             defer { self.preparationTasks[safeID] = nil }
             do {
-                let source = try await self.resolver.downloadableAudioSource(for: normalizedVideo)
+                let source = try await self.resolver.downloadableAudioSource(for: normalizedVideo, quality: targetQuality)
                 try Task.checkCancellation()
                 guard DownloadPathSanitizer.validateHTTPS(source.url) else {
                     throw DownloadError.insecureURL
+                }
+                if let info = source.audioInfo {
+                    self.pendingAudioInfo[safeID] = info.withOffline(true)
                 }
                 self.startBackgroundDownload(for: normalizedVideo, source: source)
             } catch is CancellationError {
@@ -169,8 +204,17 @@ final class DownloadManager: ObservableObject {
                     return
                 }
                 self.pendingVideos.removeValue(forKey: safeID)
+                self.pendingAudioInfo.removeValue(forKey: safeID)
                 self.store.savePendingVideos(self.pendingVideos)
                 self.states[safeID] = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func downloadAll(_ videos: [MusicVideo]) {
+        for video in videos {
+            if !isDownloaded(video.id) && state(for: video.id).isActive == false {
+                download(video)
             }
         }
     }
@@ -178,6 +222,7 @@ final class DownloadManager: ObservableObject {
     func cancelDownload(for videoID: String) {
         preparationTasks[videoID]?.cancel()
         preparationTasks[videoID] = nil
+        pendingAudioInfo.removeValue(forKey: videoID)
         if let task = activeTasks.removeValue(forKey: videoID) {
             task.cancel()
         }
@@ -200,6 +245,7 @@ final class DownloadManager: ObservableObject {
         for task in activeTasks.values { task.cancel() }
         activeTasks.removeAll()
         pendingVideos.removeAll()
+        pendingAudioInfo.removeAll()
         tracks.removeAll()
         states.removeAll()
         store.removeAllFiles()
@@ -217,6 +263,9 @@ final class DownloadManager: ObservableObject {
         store.ensureDirectoriesExist()
         var request = URLRequest(url: source.url)
         request.timeoutInterval = 60
+        let wifiOnly = preferences.wifiOnlyDownloads
+        request.allowsExpensiveNetworkAccess = !wifiOnly
+        request.allowsConstrainedNetworkAccess = !wifiOnly
         if let userAgent = source.userAgent, !userAgent.isEmpty {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
@@ -265,6 +314,7 @@ final class DownloadManager: ObservableObject {
         fileSizeBytes: Int64
     ) {
         activeTasks.removeValue(forKey: videoID)
+        let audioInfo = pendingAudioInfo.removeValue(forKey: videoID)
         let video = pendingVideos.removeValue(forKey: videoID)
             ?? tracks.first(where: { $0.id == videoID })?.video
             ?? MusicVideo(id: videoID, title: "Downloaded Track", channelTitle: "YouTube", thumbnailURL: nil)
@@ -275,7 +325,8 @@ final class DownloadManager: ObservableObject {
             audioFileName: audioFileName,
             artworkFileName: nil,
             fileSizeBytes: fileSizeBytes,
-            downloadedAt: Date()
+            downloadedAt: Date(),
+            audioInfo: audioInfo
         )
         upsertTrack(entry)
         states[videoID] = .downloaded
@@ -348,7 +399,8 @@ final class DownloadManager: ObservableObject {
                 audioFileName: existing.audioFileName,
                 artworkFileName: artworkFileName,
                 fileSizeBytes: existing.fileSizeBytes,
-                downloadedAt: existing.downloadedAt
+                downloadedAt: existing.downloadedAt,
+                audioInfo: existing.audioInfo
             )
             store.saveTracks(tracks)
         } catch {

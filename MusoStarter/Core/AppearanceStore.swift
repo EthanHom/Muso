@@ -31,22 +31,40 @@ enum AppAppearance: String, CaseIterable, Identifiable, Codable {
 final class AppearanceStore: ObservableObject {
     @Published var mode: AppAppearance {
         didSet {
-            defaults.set(mode.rawValue, forKey: Self.storageKey)
+            defaults.set(mode.rawValue, forKey: Self.modeKey)
             applyToWindows()
         }
     }
 
+    @Published var liquidGlassEnabled: Bool {
+        didSet { defaults.set(liquidGlassEnabled, forKey: Self.liquidGlassKey) }
+    }
+
+    @Published var pureBlackDarkMode: Bool {
+        didSet { defaults.set(pureBlackDarkMode, forKey: Self.pureBlackKey) }
+    }
+
+    @Published var dynamicPlayerBackground: Bool {
+        didSet { defaults.set(dynamicPlayerBackground, forKey: Self.dynamicBackgroundKey) }
+    }
+
     private let defaults: UserDefaults
-    private static let storageKey = "muso.appearance.mode"
+    private static let modeKey = "muso.appearance.mode"
+    private static let liquidGlassKey = "muso.appearance.liquidGlass"
+    private static let pureBlackKey = "muso.appearance.pureBlack"
+    private static let dynamicBackgroundKey = "muso.appearance.dynamicPlayerBackground"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if let raw = defaults.string(forKey: Self.storageKey),
+        if let raw = defaults.string(forKey: Self.modeKey),
            let stored = AppAppearance(rawValue: raw) {
             self.mode = stored
         } else {
             self.mode = .system
         }
+        self.liquidGlassEnabled = defaults.object(forKey: Self.liquidGlassKey) as? Bool ?? true
+        self.pureBlackDarkMode = defaults.object(forKey: Self.pureBlackKey) as? Bool ?? false
+        self.dynamicPlayerBackground = defaults.object(forKey: Self.dynamicBackgroundKey) as? Bool ?? true
         Task { @MainActor [weak self] in
             self?.applyToWindows()
         }

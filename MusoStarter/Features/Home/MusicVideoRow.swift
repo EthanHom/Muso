@@ -25,6 +25,15 @@ struct MusicVideoRow: View {
                             .foregroundStyle(HomePalette.coral)
                             .accessibilityLabel("Downloaded")
                     }
+                    if SoundCloudInput.isSoundCloudID(video.id) {
+                        Text("SC")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.orange, in: Capsule())
+                            .accessibilityLabel("SoundCloud")
+                    }
                     ArtistName(video: video)
                         .font(compact ? .caption : .subheadline)
                         .lineLimit(1)

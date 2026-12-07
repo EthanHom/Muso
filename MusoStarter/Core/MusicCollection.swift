@@ -9,7 +9,25 @@ struct MusicCollection: Identifiable, Equatable, Hashable {
     let kind: Kind
 }
 
-/// Reads collection navigation and ordered track shelves from SDK transport responses.
+struct ArtistSummary: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let thumbnailURL: URL?
+}
+
+struct ArtistProfile: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let description: String
+    let subscribers: String
+    let thumbnailURL: URL?
+    let topSongs: [MusicVideo]
+    let albums: [MusicCollection]
+    let relatedArtists: [ArtistSummary]
+}
+
+/// Reads collection navigation, artist pages, and ordered track shelves from SDK transport responses.
 enum MusicCollectionParser {
     private static func text(_ value: Any?) -> String {
         guard let object = value as? [String: Any] else { return "" }
@@ -60,6 +78,72 @@ enum MusicCollectionParser {
         }
         walk(json)
         return results
+    }
+
+    static func artists(from data: Data) throws -> [ArtistSummary] {
+        let json = try JSONSerialization.jsonObject(with: data)
+        if (json as? [String: Any])?["error"] != nil { throw MusicDiscoveryError.invalidResponse }
+        var results: [ArtistSummary] = []
+        var seen = Set<String>()
+        func walk(_ value: Any) {
+            if let array = value as? [Any] { array.forEach(walk); return }
+            guard let object = value as? [String: Any] else { return }
+            for name in ["musicResponsiveListItemRenderer", "musicTwoRowItemRenderer"] {
+                if let row = object[name] as? [String: Any] {
+                    let columns = (row["flexColumns"] as? [[String: Any]] ?? []).compactMap { $0["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any] }
+                    let titleObject = row["title"] ?? columns.first?["text"]
+                    let endpoint = (row["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any]
+                        ?? find("browseEndpoint", in: titleObject ?? [:]) as? [String: Any]
+                    guard let endpoint, let id = endpoint["browseId"] as? String else { return }
+                    let pageType = find("pageType", in: endpoint) as? String ?? ""
+                    guard pageType == "MUSIC_PAGE_TYPE_ARTIST" || (pageType.isEmpty && id.hasPrefix("UC")) else { return }
+                    let title = text(titleObject)
+                    guard !title.isEmpty, seen.insert(id).inserted else { return }
+                    let thumbs = find("thumbnails", in: row["thumbnail"] ?? [:]) as? [[String: Any]] ?? []
+                    results.append(ArtistSummary(
+                        id: id,
+                        name: title,
+                        subtitle: text(row["subtitle"] ?? (columns.count > 1 ? columns[1]["text"] : nil)),
+                        thumbnailURL: (thumbs.last?["url"] as? String).flatMap(URL.init(string:))
+                    ))
+                    return
+                }
+            }
+            for key in object.keys.sorted() { walk(object[key]!) }
+        }
+        walk(json)
+        return results
+    }
+
+    static func artistProfile(id: String, fallbackName: String, from data: Data) throws -> ArtistProfile {
+        let json = try JSONSerialization.jsonObject(with: data)
+        if (json as? [String: Any])?["error"] != nil { throw MusicDiscoveryError.invalidResponse }
+
+        let header = (find("musicImmersiveHeaderRenderer", in: json) as? [String: Any])
+            ?? (find("musicVisualHeaderRenderer", in: json) as? [String: Any])
+            ?? (find("musicHeaderRenderer", in: json) as? [String: Any])
+            ?? [:]
+        let parsedName = text(header["title"])
+        let description = text(header["description"])
+        let subButton = find("subscribeButtonRenderer", in: header) as? [String: Any]
+        let subscribers = text(subButton?["subscriberCountText"] ?? subButton?["shortSubscriberCountText"])
+        let headerThumbs = find("thumbnails", in: header["thumbnail"] ?? [:]) as? [[String: Any]] ?? []
+        let thumbURL = (headerThumbs.last?["url"] as? String).flatMap(URL.init(string:))
+
+        let topSongs = (try? MusicResponseParser.videos(from: data)) ?? []
+        let albums = (try? collections(from: data)) ?? []
+        let related = ((try? artists(from: data)) ?? []).filter { $0.id != id }
+
+        return ArtistProfile(
+            id: id,
+            name: parsedName.isEmpty ? fallbackName : parsedName,
+            description: description,
+            subscribers: subscribers,
+            thumbnailURL: thumbURL ?? topSongs.first?.thumbnailURL,
+            topSongs: Array(topSongs.prefix(25)),
+            albums: albums,
+            relatedArtists: Array(related.prefix(12))
+        )
     }
 
     static func tracks(from data: Data) throws -> (videos: [MusicVideo], continuation: String?) {

@@ -3,23 +3,38 @@ import Combine
 
 @MainActor
 final class SearchViewModel: ObservableObject {
+    enum SearchSource: String, CaseIterable, Identifiable {
+        case all = "All"
+        case youtube = "YouTube"
+        case soundCloud = "SoundCloud"
+        var id: String { rawValue }
+    }
+
     @Published var query = ""
+    @Published var source: SearchSource = .all
     @Published private(set) var video: MusicVideo?
     @Published private(set) var isLoading = false
     @Published private(set) var isResolvingPlayback = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var collections: [MusicCollection] = []
+    @Published private(set) var artists: [ArtistSummary] = []
     @Published private(set) var results: [MusicVideo] = []
     @Published private(set) var nextPageToken: String?
     @Published private(set) var hasSearched = false
     private var searchedQuery = ""
     private var accountSignals: [MusicVideo] = []
     private let searchService: YouTubeSearching?
+    private let soundCloudSearch: ((String) async throws -> [MusicVideo])?
     private let service: YouTubeServing
 
-    init(service: YouTubeServing, searchService: YouTubeSearching? = nil) {
+    init(
+        service: YouTubeServing,
+        searchService: YouTubeSearching? = nil,
+        soundCloudSearch: ((String) async throws -> [MusicVideo])? = nil
+    ) {
         self.service = service
         self.searchService = searchService
+        self.soundCloudSearch = soundCloudSearch
     }
 
     func setPersonalization(_ signals: [MusicVideo]) {
@@ -27,11 +42,13 @@ final class SearchViewModel: ObservableObject {
     }
 
     enum Result: Identifiable {
+        case artist(ArtistSummary)
         case track(MusicVideo)
         case collection(MusicCollection)
 
         var id: String {
             switch self {
+            case .artist(let artist): return "artist:" + artist.id
             case .track(let video): return "track:" + video.id
             case .collection(let collection): return "collection:" + collection.id
             }
@@ -40,15 +57,17 @@ final class SearchViewModel: ObservableObject {
 
     var rankedResults: [Result] {
         let signals = accountSignals.filter { !artistKey($0).isEmpty }
-        let artists = signals.map { artistKey($0) }
+        let listenedArtists = signals.map { artistKey($0) }
         let titles = signals.map { titleWords($0.title) }
-        let items = results.map(Result.track) + collections.map(Result.collection)
+        let items = artists.map(Result.artist) + results.map(Result.track) + collections.map(Result.collection)
         let scored = items.enumerated().map { index, item -> (item: Result, score: Double, index: Int) in
             let score: Double
             switch item {
+            case .artist(let artist):
+                score = relevance(title: artist.name, subtitle: artist.subtitle) + 6
             case .track(let video):
                 score = relevance(title: video.title, subtitle: video.channelTitle)
-                    + min(3, affinity(video, artists: artists, titles: titles))
+                    + min(3, affinity(video, artists: listenedArtists, titles: titles))
             case .collection(let collection):
                 score = relevance(title: collection.title, subtitle: collection.subtitle)
             }
@@ -113,7 +132,7 @@ final class SearchViewModel: ObservableObject {
 
     private var generation = UUID()
     func reset() {
-        generation = UUID(); collections = []; results = []; accountSignals = []; video = nil; nextPageToken = nil; errorMessage = nil; hasSearched = false
+        generation = UUID(); collections = []; artists = []; results = []; accountSignals = []; video = nil; nextPageToken = nil; errorMessage = nil; hasSearched = false
     }
 
     func search(loadMore: Bool = false) async {
@@ -121,8 +140,9 @@ final class SearchViewModel: ObservableObject {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let request = generation
-        if !loadMore, YouTubeVideoInput.videoID(from: text) != nil {
+        if !loadMore, (YouTubeVideoInput.videoID(from: text) != nil || SoundCloudInput.trackURL(from: text) != nil) {
             collections = []
+            artists = []
             results = []
             nextPageToken = nil
             await openVideo()
@@ -131,35 +151,112 @@ final class SearchViewModel: ObservableObject {
             hasSearched = true
             return
         }
-        guard let searchService else { return }
+        let activeSource = source
+        if activeSource == .youtube && searchService == nil { return }
+        if activeSource == .soundCloud && soundCloudSearch == nil { return }
+        if activeSource == .all && searchService == nil && soundCloudSearch == nil { return }
         if loadMore && nextPageToken == nil { return }
+
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
         if !loadMore {
             collections = []
+            artists = []
             results = []
             video = nil
             nextPageToken = nil
             searchedQuery = text
         }
+
         do {
-            let page = try await searchService.search(query: searchedQuery, pageToken: loadMore ? nextPageToken : nil)
-            try Task.checkCancellation()
-            guard request == generation else { return }
-            var ids = Set(results.map(\.id))
-            let merged = results + page.videos.filter { ids.insert($0.id).inserted }
-            results = merged
-            collections += page.collections.filter { item in !collections.contains { $0.id == item.id } }
-            nextPageToken = page.nextPageToken
-            hasSearched = true
+            switch activeSource {
+            case .youtube:
+                guard let searchService else { return }
+                let page = try await searchService.search(query: searchedQuery, pageToken: loadMore ? nextPageToken : nil)
+                try Task.checkCancellation()
+                guard request == generation else { return }
+                mergeYouTubePage(page)
+
+            case .soundCloud:
+                guard let soundCloudSearch else { return }
+                let scTracks = try await soundCloudSearch(searchedQuery)
+                try Task.checkCancellation()
+                guard request == generation else { return }
+                var ids = Set(results.map(\.id))
+                results += scTracks.filter { ids.insert($0.id).inserted }
+                nextPageToken = nil
+                hasSearched = true
+
+            case .all:
+                if loadMore {
+                    guard let searchService else { return }
+                    let page = try await searchService.search(query: searchedQuery, pageToken: nextPageToken)
+                    try Task.checkCancellation()
+                    guard request == generation else { return }
+                    mergeYouTubePage(page)
+                } else {
+                    let ytService = searchService
+                    let scSearch = soundCloudSearch
+                    let term = searchedQuery
+                    async let ytTask: Swift.Result<YouTubeSearchPage, Error>? = {
+                        guard let ytService else { return nil }
+                        do { return .success(try await ytService.search(query: term, pageToken: nil)) }
+                        catch { return .failure(error) }
+                    }()
+                    async let scTask: Swift.Result<[MusicVideo], Error>? = {
+                        guard let scSearch else { return nil }
+                        do { return .success(try await scSearch(term)) }
+                        catch { return .failure(error) }
+                    }()
+
+                    let ytResult = await ytTask
+                    let scResult = await scTask
+                    try Task.checkCancellation()
+                    guard request == generation else { return }
+
+                    var firstError: Error?
+                    if case .success(let page) = ytResult {
+                        mergeYouTubePage(page)
+                    } else if case .failure(let err) = ytResult {
+                        if err is CancellationError { throw err }
+                        firstError = err
+                    }
+                    if case .success(let scTracks) = scResult {
+                        var ids = Set(results.map(\.id))
+                        results += scTracks.filter { ids.insert($0.id).inserted }
+                        hasSearched = true
+                    } else if case .failure(let err) = scResult {
+                        if err is CancellationError { throw err }
+                        if firstError == nil { firstError = err }
+                    }
+                    if results.isEmpty && collections.isEmpty && artists.isEmpty, let firstError {
+                        throw firstError
+                    }
+                }
+            }
         } catch is CancellationError {
         } catch { if request == generation { errorMessage = error.localizedDescription } }
+    }
+
+    private func mergeYouTubePage(_ page: YouTubeSearchPage) {
+        var ids = Set(results.map(\.id))
+        let merged = results + page.videos.filter { ids.insert($0.id).inserted }
+        results = merged
+        collections += page.collections.filter { item in !collections.contains { $0.id == item.id } }
+        artists += page.artists.filter { item in !artists.contains { $0.id == item.id } }
+        nextPageToken = page.nextPageToken
+        hasSearched = true
     }
 
     func tracks(in collection: MusicCollection) async throws -> [MusicVideo] {
         guard let searchService else { throw MusicDiscoveryError.invalidResponse }
         return try await searchService.tracks(in: collection)
+    }
+
+    func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile {
+        guard let searchService else { throw MusicDiscoveryError.invalidResponse }
+        return try await searchService.artistProfile(for: artist)
     }
 
     func suggestions(for query: String) async throws -> [String] {
