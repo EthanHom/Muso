@@ -5,9 +5,10 @@ import Foundation
 enum SoundCloudInput {
     nonisolated static let idPrefix = "sc_"
     nonisolated static let artistIDPrefix = "sc_user_"
+    nonisolated static let collectionIDPrefix = "sc_pl_"
 
     nonisolated static func isSoundCloudID(_ id: String) -> Bool {
-        guard id.hasPrefix(idPrefix), !id.hasPrefix(artistIDPrefix) else { return false }
+        guard id.hasPrefix(idPrefix), !id.hasPrefix(artistIDPrefix), !id.hasPrefix(collectionIDPrefix) else { return false }
         let rest = id.dropFirst(idPrefix.count)
         return !rest.isEmpty && rest.count <= 20 && rest.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains)
     }
@@ -34,6 +35,21 @@ enum SoundCloudInput {
 
     nonisolated static func makeArtistID(numericID: Int64) -> String {
         "\(artistIDPrefix)\(numericID)"
+    }
+
+    nonisolated static func isSoundCloudCollectionID(_ id: String) -> Bool {
+        guard id.hasPrefix(collectionIDPrefix) else { return false }
+        let rest = id.dropFirst(collectionIDPrefix.count)
+        return !rest.isEmpty && rest.count <= 20 && rest.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains)
+    }
+
+    nonisolated static func numericCollectionID(from id: String) -> String? {
+        guard isSoundCloudCollectionID(id) else { return nil }
+        return String(id.dropFirst(collectionIDPrefix.count))
+    }
+
+    nonisolated static func makeCollectionID(numericID: Int64) -> String {
+        "\(collectionIDPrefix)\(numericID)"
     }
 
     /// Validates user-pasted SoundCloud track URLs strictly over HTTPS on official SoundCloud hosts.
@@ -265,6 +281,44 @@ enum SoundCloudParser {
         return "\(count)"
     }
 
+    /// Validates and extracts SoundCloud API v2 pagination `next_href` strictly on `https://api-v2.soundcloud.com`.
+    nonisolated static func extractNextHref(from json: [String: Any]) -> URL? {
+        guard let raw = (json["next_href"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let components = URLComponents(string: raw),
+              components.scheme?.lowercased() == "https",
+              components.host?.lowercased() == "api-v2.soundcloud.com",
+              let url = components.url else {
+            return nil
+        }
+        return url
+    }
+
+    nonisolated static func extractCollectionSummary(from playlistObject: [String: Any]) -> MusicCollection? {
+        guard let rawID = (playlistObject["id"] as? NSNumber)?.int64Value, rawID > 0 else { return nil }
+        guard let title = (playlistObject["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty else { return nil }
+        let isAlbum = (playlistObject["is_album"] as? Bool) == true
+            || (playlistObject["set_type"] as? String)?.lowercased() == "album"
+        let trackCount = (playlistObject["track_count"] as? NSNumber)?.intValue ?? 0
+        let user = playlistObject["user"] as? [String: Any]
+        let artist = (user?["username"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var parts: [String] = []
+        if !artist.isEmpty { parts.append(artist) }
+        if trackCount > 0 { parts.append("\(trackCount) tracks") }
+        let artworkRaw = (playlistObject["artwork_url"] as? String)
+            ?? ((playlistObject["tracks"] as? [[String: Any]])?.first?["artwork_url"] as? String)
+            ?? (user?["avatar_url"] as? String)
+        let artworkURL = SoundCloudInput.upgradeArtworkURL(artworkRaw)
+        return MusicCollection(
+            id: SoundCloudInput.makeCollectionID(numericID: rawID),
+            title: title,
+            subtitle: parts.joined(separator: " · "),
+            thumbnailURL: artworkURL,
+            kind: isAlbum ? .album : .playlist
+        )
+    }
+
     nonisolated static func parseTranscodings(from trackObject: [String: Any]) -> [SoundCloudTranscoding] {
         guard let media = trackObject["media"] as? [String: Any],
               let list = media["transcodings"] as? [[String: Any]] else { return [] }
@@ -365,12 +419,30 @@ actor SoundCloudService {
         let fetchedAt: Date
     }
 
+    private struct CachedList<T: Sendable>: Sendable {
+        let items: T
+        let fetchedAt: Date
+    }
+
+    private struct TrackTuple: Sendable {
+        let id: String
+        let title: String
+        let artist: String
+        let artworkURL: URL?
+    }
+
     private let session: URLSession
     private var cachedClientID: String?
     private var clientIDFetchedAt: Date?
+    private var clientIDTask: Task<String, Error>?
     private let clientIDTTL: TimeInterval = 12 * 3600
     private let trackMediaTTL: TimeInterval = 4 * 60
+    private let searchCacheTTL: TimeInterval = 90
+    private let artistProfileCacheTTL: TimeInterval = 5 * 60
     private var cachedMedia: [String: CachedTrackMedia] = [:]
+    private var searchTracksCache: [String: CachedList<[MusicVideo]>] = [:]
+    private var searchArtistsCache: [String: CachedList<[ArtistSummary]>] = [:]
+    private var artistProfileCache: [String: CachedList<ArtistProfile>] = [:]
     /// Desktop browser UA ensures SoundCloud serves its desktop SPA with a-v2.sndcdn.com/assets/*.js bundles instead of m.soundcloud.com.
     private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -378,16 +450,62 @@ actor SoundCloudService {
         self.session = session
     }
 
+    private func pruneCachesIfNeeded() {
+        let now = Date()
+        if cachedMedia.count > 400 {
+            cachedMedia = cachedMedia.filter { now.timeIntervalSince($0.value.fetchedAt) < trackMediaTTL }
+        }
+        if searchTracksCache.count > 30 {
+            searchTracksCache = searchTracksCache.filter { now.timeIntervalSince($0.value.fetchedAt) < searchCacheTTL }
+        }
+        if searchArtistsCache.count > 30 {
+            searchArtistsCache = searchArtistsCache.filter { now.timeIntervalSince($0.value.fetchedAt) < searchCacheTTL }
+        }
+        if artistProfileCache.count > 25 {
+            artistProfileCache = artistProfileCache.filter { now.timeIntervalSince($0.value.fetchedAt) < artistProfileCacheTTL }
+        }
+    }
+
+    private func appendPlayableTracks(
+        from collection: [[String: Any]],
+        into output: inout [TrackTuple],
+        seenIDs: inout Set<String>
+    ) {
+        let now = Date()
+        for item in collection {
+            guard let parsed = SoundCloudParser.extractTrackSummary(from: item),
+                  !parsed.isSnippedOnly else { continue }
+            let transcodings = SoundCloudParser.parseTranscodings(from: item)
+            let compatible = SoundCloudParser.rankedTranscodings(from: transcodings, quality: .high, forDownload: false)
+            guard !compatible.isEmpty else { continue }
+            cachedMedia[parsed.id] = CachedTrackMedia(
+                transcodings: transcodings,
+                trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: item),
+                fetchedAt: now
+            )
+            if seenIDs.insert(parsed.id).inserted {
+                output.append(TrackTuple(id: parsed.id, title: parsed.title, artist: parsed.artist, artworkURL: parsed.artworkURL))
+            }
+        }
+    }
+
     // MARK: - Public API
 
-    func searchTracks(query: String, limit: Int = 25) async throws -> [MusicVideo] {
+    func searchTracks(query: String, limit: Int = 40) async throws -> [MusicVideo] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        let cacheKey = "\(trimmed.lowercased())|\(limit)"
+        if let cached = searchTracksCache[cacheKey],
+           Date().timeIntervalSince(cached.fetchedAt) < searchCacheTTL {
+            return cached.items
+        }
+
+        let targetCount = min(max(1, limit), 50)
         let data = try await apiRequest(
             path: "/search/tracks",
             queryItems: [
                 URLQueryItem(name: "q", value: trimmed),
-                URLQueryItem(name: "limit", value: String(min(max(1, limit), 50)))
+                URLQueryItem(name: "limit", value: String(targetCount))
             ]
         )
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -395,26 +513,28 @@ actor SoundCloudService {
             return []
         }
 
-        var fullTracks: [(id: String, title: String, artist: String, artworkURL: URL?)] = []
-        for item in collection {
-            guard let parsed = SoundCloudParser.extractTrackSummary(from: item) else { continue }
-            let transcodings = SoundCloudParser.parseTranscodings(from: item)
-            let compatible = SoundCloudParser.rankedTranscodings(from: transcodings, quality: .high, forDownload: false)
-            guard !parsed.isSnippedOnly, !compatible.isEmpty else { continue }
-            cachedMedia[parsed.id] = CachedTrackMedia(
-                transcodings: transcodings,
-                trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: item),
-                fetchedAt: Date()
-            )
-            fullTracks.append((parsed.id, parsed.title, parsed.artist, parsed.artworkURL))
+        var fullTracks: [TrackTuple] = []
+        var seenIDs = Set<String>()
+        appendPlayableTracks(from: collection, into: &fullTracks, seenIDs: &seenIDs)
+
+        // Follow one pagination page if filtering preview-only/DRM tracks left fewer than half the target.
+        if fullTracks.count < min(20, targetCount),
+           let nextURL = SoundCloudParser.extractNextHref(from: json),
+           let pageData = try? await apiRequest(absoluteURL: nextURL),
+           let nextJSON = try? JSONSerialization.jsonObject(with: pageData) as? [String: Any],
+           let nextCollection = nextJSON["collection"] as? [[String: Any]] {
+            appendPlayableTracks(from: nextCollection, into: &fullTracks, seenIDs: &seenIDs)
         }
 
-        let snapshot = fullTracks
-        return await MainActor.run {
+        let snapshot = Array(fullTracks.prefix(targetCount))
+        let videos: [MusicVideo] = await MainActor.run {
             snapshot.map {
                 MusicVideo(id: $0.id, title: $0.title, channelTitle: $0.artist, thumbnailURL: $0.artworkURL)
             }
         }
+        pruneCachesIfNeeded()
+        searchTracksCache[cacheKey] = CachedList(items: videos, fetchedAt: Date())
+        return videos
     }
 
     func resolveTrack(from url: URL) async throws -> MusicVideo {
@@ -439,7 +559,7 @@ actor SoundCloudService {
         }
     }
 
-    func relatedTracks(for trackID: String, limit: Int = 15) async throws -> [MusicVideo] {
+    func relatedTracks(for trackID: String, limit: Int = 20) async throws -> [MusicVideo] {
         guard let numericID = SoundCloudInput.numericTrackID(from: trackID) else { return [] }
         let data = try await apiRequest(
             path: "/tracks/\(numericID)/related",
@@ -449,20 +569,9 @@ actor SoundCloudService {
               let collection = json["collection"] as? [[String: Any]] else {
             return []
         }
-        var results: [(id: String, title: String, artist: String, artworkURL: URL?)] = []
-        for item in collection {
-            guard let parsed = SoundCloudParser.extractTrackSummary(from: item),
-                  !parsed.isSnippedOnly else { continue }
-            let transcodings = SoundCloudParser.parseTranscodings(from: item)
-            let compatible = SoundCloudParser.rankedTranscodings(from: transcodings, quality: .high, forDownload: false)
-            guard !compatible.isEmpty else { continue }
-            cachedMedia[parsed.id] = CachedTrackMedia(
-                transcodings: transcodings,
-                trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: item),
-                fetchedAt: Date()
-            )
-            results.append((parsed.id, parsed.title, parsed.artist, parsed.artworkURL))
-        }
+        var results: [TrackTuple] = []
+        var seenIDs = Set<String>()
+        appendPlayableTracks(from: collection, into: &results, seenIDs: &seenIDs)
         let snapshot = results
         return await MainActor.run {
             snapshot.map {
@@ -491,9 +600,15 @@ actor SoundCloudService {
         }
     }
 
-    func searchArtists(query: String, limit: Int = 10) async throws -> [ArtistSummary] {
+    func searchArtists(query: String, limit: Int = 12) async throws -> [ArtistSummary] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        let cacheKey = "\(trimmed.lowercased())|\(limit)"
+        if let cached = searchArtistsCache[cacheKey],
+           Date().timeIntervalSince(cached.fetchedAt) < searchCacheTTL {
+            return cached.items
+        }
+
         let data = try await apiRequest(
             path: "/search/users",
             queryItems: [
@@ -505,14 +620,50 @@ actor SoundCloudService {
               let collection = json["collection"] as? [[String: Any]] else {
             return []
         }
-        return collection.compactMap { SoundCloudParser.extractArtistSummary(from: $0) }
+        let artists = collection.compactMap { SoundCloudParser.extractArtistSummary(from: $0) }
+        pruneCachesIfNeeded()
+        searchArtistsCache[cacheKey] = CachedList(items: artists, fetchedAt: Date())
+        return artists
     }
 
     func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile {
         guard let numericID = SoundCloudInput.numericArtistID(from: artist.id) else {
             throw SoundCloudError.trackNotFound
         }
-        let userData = try? await apiRequest(path: "/users/\(numericID)", queryItems: [])
+        if let cached = artistProfileCache[artist.id],
+           Date().timeIntervalSince(cached.fetchedAt) < artistProfileCacheTTL {
+            return cached.items
+        }
+
+        // Pre-resolve client_id once before launching parallel profile requests.
+        _ = try await resolveClientID()
+
+        // Fetch user details, top tracks, recent tracks, albums/playlists, and related artists concurrently.
+        async let userDataTask: Data? = try? await apiRequest(path: "/users/\(numericID)", queryItems: [])
+        async let topTracksDataTask: Data? = try? await apiRequest(
+            path: "/users/\(numericID)/toptracks",
+            queryItems: [URLQueryItem(name: "limit", value: "50")]
+        )
+        async let tracksDataTask: Data? = try? await apiRequest(
+            path: "/users/\(numericID)/tracks",
+            queryItems: [URLQueryItem(name: "limit", value: "50")]
+        )
+        async let albumsDataTask: Data? = try? await apiRequest(
+            path: "/users/\(numericID)/albums",
+            queryItems: [URLQueryItem(name: "limit", value: "20")]
+        )
+        async let relatedDataTask: Data? = try? await apiRequest(
+            path: "/users/\(numericID)/relatedartists",
+            queryItems: [URLQueryItem(name: "limit", value: "12")]
+        )
+
+        let userData = await userDataTask
+        let topTracksData = await topTracksDataTask
+        let tracksData = await tracksDataTask
+        let albumsData = await albumsDataTask
+        let relatedData = await relatedDataTask
+        try Task.checkCancellation()
+
         let userJSON = userData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let displayName = (userJSON?["username"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let description = (userJSON?["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -520,30 +671,75 @@ actor SoundCloudService {
         let subscribers = parsedSummary?.subtitle ?? artist.subtitle
         let avatarURL = parsedSummary?.thumbnailURL ?? artist.thumbnailURL
 
-        let tracksData = try await apiRequest(
-            path: "/users/\(numericID)/tracks",
-            queryItems: [URLQueryItem(name: "limit", value: "25")]
-        )
-        var topTrackTuples: [(id: String, title: String, artist: String, artworkURL: URL?)] = []
-        if let json = try? JSONSerialization.jsonObject(with: tracksData) as? [String: Any],
-           let collection = json["collection"] as? [[String: Any]] {
+        var trackTuples: [TrackTuple] = []
+        var seenTrackIDs = Set<String>()
+        let targetPlayableCount = 60
+
+        // 1. Place the artist's most popular playable tracks first.
+        if let topTracksData,
+           let topJSON = try? JSONSerialization.jsonObject(with: topTracksData) as? [String: Any],
+           let topCollection = topJSON["collection"] as? [[String: Any]] {
+            appendPlayableTracks(from: topCollection, into: &trackTuples, seenIDs: &seenTrackIDs)
+        }
+
+        // 2. Append chronological tracks and follow next_href up to 3 extra pages so Go+/preview filtering
+        // never strands discovery at <= 9 tracks.
+        var nextTracksURL: URL?
+        if let tracksData,
+           let tracksJSON = try? JSONSerialization.jsonObject(with: tracksData) as? [String: Any],
+           let collection = tracksJSON["collection"] as? [[String: Any]] {
+            appendPlayableTracks(from: collection, into: &trackTuples, seenIDs: &seenTrackIDs)
+            nextTracksURL = SoundCloudParser.extractNextHref(from: tracksJSON)
+        }
+
+        var extraPages = 0
+        while trackTuples.count < targetPlayableCount,
+              extraPages < 3,
+              let nextURL = nextTracksURL {
+            try Task.checkCancellation()
+            extraPages += 1
+            guard let pageData = try? await apiRequest(absoluteURL: nextURL),
+                  let pageJSON = try? JSONSerialization.jsonObject(with: pageData) as? [String: Any],
+                  let pageCollection = pageJSON["collection"] as? [[String: Any]],
+                  !pageCollection.isEmpty else {
+                break
+            }
+            appendPlayableTracks(from: pageCollection, into: &trackTuples, seenIDs: &seenTrackIDs)
+            nextTracksURL = SoundCloudParser.extractNextHref(from: pageJSON)
+        }
+
+        // 3. Parse artist albums/sets and related artists.
+        var albums: [MusicCollection] = []
+        if let albumsData,
+           let albumsJSON = try? JSONSerialization.jsonObject(with: albumsData) as? [String: Any],
+           let collection = albumsJSON["collection"] as? [[String: Any]] {
+            var seenAlbumIDs = Set<String>()
             for item in collection {
-                guard let parsed = SoundCloudParser.extractTrackSummary(from: item),
-                      !parsed.isSnippedOnly else { continue }
-                let transcodings = SoundCloudParser.parseTranscodings(from: item)
-                let compatible = SoundCloudParser.rankedTranscodings(from: transcodings, quality: .high, forDownload: false)
-                guard !compatible.isEmpty else { continue }
-                cachedMedia[parsed.id] = CachedTrackMedia(
-                    transcodings: transcodings,
-                    trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: item),
-                    fetchedAt: Date()
-                )
-                topTrackTuples.append((parsed.id, parsed.title, parsed.artist, parsed.artworkURL))
+                if let summary = SoundCloudParser.extractCollectionSummary(from: item),
+                   seenAlbumIDs.insert(summary.id).inserted {
+                    albums.append(summary)
+                }
             }
         }
-        let snapshot = topTrackTuples
+
+        var relatedArtists: [ArtistSummary] = []
+        if let relatedData,
+           let relatedJSON = try? JSONSerialization.jsonObject(with: relatedData) as? [String: Any],
+           let collection = relatedJSON["collection"] as? [[String: Any]] {
+            var seenArtistIDs: Set<String> = [artist.id]
+            for item in collection {
+                if let summary = SoundCloudParser.extractArtistSummary(from: item),
+                   seenArtistIDs.insert(summary.id).inserted {
+                    relatedArtists.append(summary)
+                }
+            }
+        }
+
+        let snapshot = Array(trackTuples.prefix(targetPlayableCount))
+        let finalAlbums = albums
+        let finalRelated = relatedArtists
         let finalName = (displayName?.isEmpty == false ? displayName! : artist.name)
-        return await MainActor.run {
+        let profile: ArtistProfile = await MainActor.run {
             let videos = snapshot.map {
                 MusicVideo(id: $0.id, title: $0.title, channelTitle: $0.artist, thumbnailURL: $0.artworkURL)
             }
@@ -554,9 +750,69 @@ actor SoundCloudService {
                 subscribers: subscribers,
                 thumbnailURL: avatarURL ?? videos.first?.thumbnailURL,
                 topSongs: videos,
-                albums: [],
-                relatedArtists: []
+                albums: finalAlbums,
+                relatedArtists: finalRelated
             )
+        }
+        pruneCachesIfNeeded()
+        artistProfileCache[artist.id] = CachedList(items: profile, fetchedAt: Date())
+        return profile
+    }
+
+    func collectionTracks(for collection: MusicCollection) async throws -> [MusicVideo] {
+        guard let numericID = SoundCloudInput.numericCollectionID(from: collection.id) else {
+            throw SoundCloudError.trackNotFound
+        }
+        let data = try await apiRequest(path: "/playlists/\(numericID)", queryItems: [])
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawTracks = json["tracks"] as? [[String: Any]] else {
+            return []
+        }
+
+        var fullObjectsByID: [Int64: [String: Any]] = [:]
+        var orderedIDs: [Int64] = []
+        var missingIDs: [Int64] = []
+
+        for item in rawTracks {
+            guard let id = (item["id"] as? NSNumber)?.int64Value, id > 0 else { continue }
+            orderedIDs.append(id)
+            if item["title"] as? String != nil && item["media"] != nil {
+                fullObjectsByID[id] = item
+            } else {
+                missingIDs.append(id)
+            }
+        }
+
+        // SoundCloud playlist responses only hydrate the first ~5 tracks and return stub IDs for the rest;
+        // hydrate remaining tracks in batches of 40 via /tracks?ids=...
+        for start in stride(from: 0, to: missingIDs.count, by: 40) {
+            try Task.checkCancellation()
+            let batch = missingIDs[start..<min(start + 40, missingIDs.count)]
+            let idList = batch.map(String.init).joined(separator: ",")
+            guard let batchData = try? await apiRequest(
+                path: "/tracks",
+                queryItems: [URLQueryItem(name: "ids", value: idList)]
+            ),
+                  let hydrated = try? JSONSerialization.jsonObject(with: batchData) as? [[String: Any]] else {
+                continue
+            }
+            for item in hydrated {
+                if let id = (item["id"] as? NSNumber)?.int64Value, id > 0 {
+                    fullObjectsByID[id] = item
+                }
+            }
+        }
+
+        let orderedObjects = orderedIDs.compactMap { fullObjectsByID[$0] }
+        var trackTuples: [TrackTuple] = []
+        var seenIDs = Set<String>()
+        appendPlayableTracks(from: orderedObjects, into: &trackTuples, seenIDs: &seenIDs)
+
+        let snapshot = trackTuples
+        return await MainActor.run {
+            snapshot.map {
+                MusicVideo(id: $0.id, title: $0.title, channelTitle: $0.artist, thumbnailURL: $0.artworkURL)
+            }
         }
     }
 
@@ -717,12 +973,26 @@ actor SoundCloudService {
     // MARK: - API v2 Transport & Public Client ID Discovery
 
     private func apiRequest(path: String, queryItems: [URLQueryItem], retryOnAuthFailure: Bool = true) async throws -> Data {
-        let clientID = try await resolveClientID()
         var components = URLComponents()
         components.scheme = "https"
         components.host = "api-v2.soundcloud.com"
         components.path = path
-        components.queryItems = queryItems + [URLQueryItem(name: "client_id", value: clientID)]
+        components.queryItems = queryItems
+        guard let url = components.url else { throw SoundCloudError.trackNotFound }
+        return try await apiRequest(absoluteURL: url, retryOnAuthFailure: retryOnAuthFailure)
+    }
+
+    private func apiRequest(absoluteURL: URL, retryOnAuthFailure: Bool = true) async throws -> Data {
+        guard absoluteURL.scheme?.lowercased() == "https",
+              absoluteURL.host?.lowercased() == "api-v2.soundcloud.com",
+              var components = URLComponents(url: absoluteURL, resolvingAgainstBaseURL: false) else {
+            throw SoundCloudError.trackNotFound
+        }
+        let clientID = try await resolveClientID()
+        var items = components.queryItems ?? []
+        items.removeAll { $0.name == "client_id" }
+        items.append(URLQueryItem(name: "client_id", value: clientID))
+        components.queryItems = items
         guard let url = components.url else { throw SoundCloudError.trackNotFound }
 
         var request = URLRequest(url: url)
@@ -740,7 +1010,8 @@ actor SoundCloudService {
         if (http.statusCode == 401 || http.statusCode == 403), retryOnAuthFailure {
             cachedClientID = nil
             clientIDFetchedAt = nil
-            return try await apiRequest(path: path, queryItems: queryItems, retryOnAuthFailure: false)
+            clientIDTask = nil
+            return try await apiRequest(absoluteURL: absoluteURL, retryOnAuthFailure: false)
         }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 404 { throw SoundCloudError.trackNotFound }
@@ -755,7 +1026,20 @@ actor SoundCloudService {
            Date().timeIntervalSince(fetchedAt) < clientIDTTL {
             return cachedClientID
         }
+        // Coalesce concurrent cold-start discovery calls so searchTracks + searchArtists never scrape SoundCloud twice.
+        if let existingTask = clientIDTask {
+            return try await existingTask.value
+        }
+        let task = Task { [weak self] () throws -> String in
+            guard let self else { throw SoundCloudError.clientIDUnavailable }
+            return try await self.discoverClientID()
+        }
+        clientIDTask = task
+        defer { clientIDTask = nil }
+        return try await task.value
+    }
 
+    private func discoverClientID() async throws -> String {
         let landingPages = [
             "https://soundcloud.com",
             "https://soundcloud.com/discover"

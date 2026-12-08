@@ -8,7 +8,7 @@ struct MainTabView: View {
     @State private var showsPlayer = false
     @StateObject private var library = LibraryStore()
     @StateObject private var appearance = AppearanceStore()
-    @ObservedObject private var downloads = DownloadManager.shared
+    private let downloads = DownloadManager.shared
     @StateObject private var auth: GoogleAuthStore
     @StateObject private var history: ListeningHistoryStore
     @StateObject private var player: AVPlayerService
@@ -150,7 +150,10 @@ struct MainTabView: View {
                     return try await musicProvider.artistProfile(for: artist)
                 },
                 loadCollectionTracks: { collection in
-                    try await musicProvider.tracks(in: collection)
+                    if SoundCloudInput.isSoundCloudCollectionID(collection.id) {
+                        return try await SoundCloudService.shared.collectionTracks(for: collection)
+                    }
+                    return try await musicProvider.tracks(in: collection)
                 }
             )
                 .modifier(TabSwipeModifier(onSwipe: switchTab))

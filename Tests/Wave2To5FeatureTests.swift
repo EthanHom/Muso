@@ -285,6 +285,24 @@ func testWave2To5Features() async {
     let restoredStreamPrefs = AudioPreferencesStore(defaults: defaults)
     precondition(restoredStreamPrefs.streamingQualityMode == .high)
 
+    // SoundCloud pagination (next_href) & artist album/playlist collection parsing
+    precondition(SoundCloudInput.isSoundCloudCollectionID("sc_pl_551234"))
+    precondition(!SoundCloudInput.isSoundCloudID("sc_pl_551234"))
+    precondition(SoundCloudInput.numericCollectionID(from: "sc_pl_551234") == "551234")
+    precondition(SoundCloudParser.extractNextHref(from: ["next_href": "https://api-v2.soundcloud.com/users/123/tracks?offset=abc&limit=50"])?.host == "api-v2.soundcloud.com")
+    precondition(SoundCloudParser.extractNextHref(from: ["next_href": "https://evil.example.com/tracks"]) == nil)
+    precondition(SoundCloudParser.extractNextHref(from: ["next_href": "http://api-v2.soundcloud.com/users/123/tracks"]) == nil)
+    let scAlbum = SoundCloudParser.extractCollectionSummary(from: [
+        "id": 884422,
+        "title": "Ascend",
+        "is_album": true,
+        "track_count": 17,
+        "artwork_url": "https://i1.sndcdn.com/artworks-999-large.jpg",
+        "user": ["username": "ILLENIUM"]
+    ])
+    precondition(scAlbum?.id == "sc_pl_884422" && scAlbum?.kind == .album && scAlbum?.title == "Ascend")
+    precondition(scAlbum?.thumbnailURL?.absoluteString == "https://i1.sndcdn.com/artworks-999-t500x500.jpg")
+
     let scModel = SearchViewModel(
         service: StubYouTubeService(),
         searchService: nil,
@@ -301,5 +319,5 @@ func testWave2To5Features() async {
     scModel.filter = .songs
     precondition(scModel.filteredRankedResults.count == 1)
 
-    print("Passed: Wave 2–6 EQ/DSP, M3U/CSV/Backup, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/DRM/Artists, YouTube Top Result Artists, and Streaming Quality Mode checks.")
+    print("Passed: Wave 2–7 EQ/DSP, M3U/CSV/Backup, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/DRM/Pagination/Albums, YouTube Top Result Artists, and Streaming Quality Mode checks.")
 }

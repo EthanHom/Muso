@@ -7,6 +7,14 @@ struct MusicCollection: Identifiable, Equatable, Hashable, Sendable {
     let subtitle: String
     let thumbnailURL: URL?
     let kind: Kind
+
+    nonisolated init(id: String, title: String, subtitle: String, thumbnailURL: URL?, kind: Kind) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.thumbnailURL = thumbnailURL
+        self.kind = kind
+    }
 }
 
 struct ArtistSummary: Identifiable, Equatable, Hashable, Sendable {
@@ -32,6 +40,26 @@ struct ArtistProfile: Identifiable, Equatable, Sendable {
     let topSongs: [MusicVideo]
     let albums: [MusicCollection]
     let relatedArtists: [ArtistSummary]
+
+    nonisolated init(
+        id: String,
+        name: String,
+        description: String,
+        subscribers: String,
+        thumbnailURL: URL?,
+        topSongs: [MusicVideo],
+        albums: [MusicCollection],
+        relatedArtists: [ArtistSummary]
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.subscribers = subscribers
+        self.thumbnailURL = thumbnailURL
+        self.topSongs = topSongs
+        self.albums = albums
+        self.relatedArtists = relatedArtists
+    }
 }
 
 /// Reads collection navigation, artist pages, and ordered track shelves from SDK transport responses.

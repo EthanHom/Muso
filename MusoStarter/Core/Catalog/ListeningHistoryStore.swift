@@ -219,14 +219,19 @@ final class ListeningHistoryStore: ObservableObject {
         playEvents = decoded
     }
 
+    private static let ioQueue = DispatchQueue(label: "muso.history.playlog.io", qos: .utility)
+
     private func savePlayEvents() {
         let url = playLogURL()
-        if let data = try? JSONEncoder().encode(playEvents) {
-            try? data.write(to: url, options: .atomic)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            var mutableURL = url
-            try? mutableURL.setResourceValues(values)
+        let snapshot = playEvents
+        Self.ioQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                var mutableURL = url
+                try? mutableURL.setResourceValues(values)
+            }
         }
     }
 }

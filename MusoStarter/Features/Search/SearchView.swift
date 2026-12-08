@@ -63,8 +63,9 @@ struct SearchView: View {
                     Label("Ranked using your listening and playlists", systemImage: "person.crop.circle.badge.checkmark")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                let displayedResults = viewModel.filteredRankedResults
                 List {
-                    ForEach(viewModel.filteredRankedResults) { result in
+                    ForEach(displayedResults) { result in
                         switch result {
                         case .artist(let artist):
                             let isFollowing = followedArtists.isFollowed(artist.id)
@@ -80,7 +81,7 @@ struct SearchView: View {
                                     )
                                 } label: {
                                     HStack(spacing: 12) {
-                                        MusicArtwork(url: artist.thumbnailURL, symbol: "person.fill")
+                                        MusicArtwork(url: artist.thumbnailURL, symbol: "person.fill", maxPixelSize: 160)
                                             .frame(width: 48, height: 48)
                                             .clipShape(Circle())
                                         VStack(alignment: .leading, spacing: 4) {
@@ -124,7 +125,7 @@ struct SearchView: View {
                                     MusicCollectionView(collection: collection, player: player, library: library, downloads: downloads, loadTracks: viewModel.tracks)
                                 } label: {
                                     HStack(spacing: 12) {
-                                        MusicArtwork(url: collection.thumbnailURL).frame(width: 48, height: 48)
+                                        MusicArtwork(url: collection.thumbnailURL, maxPixelSize: 160).frame(width: 48, height: 48)
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(collection.title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                                             Text(collection.kind.rawValue + (collection.subtitle.isEmpty ? "" : " · " + collection.subtitle))
@@ -172,7 +173,7 @@ struct SearchView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .overlay {
-                    if viewModel.filteredRankedResults.isEmpty && !busy && viewModel.errorMessage == nil {
+                    if displayedResults.isEmpty && !busy && viewModel.errorMessage == nil {
                         ContentUnavailableView(viewModel.hasSearched ? "No Results" : "Find Your Music",
                                                systemImage: "magnifyingglass",
                                                description: Text("Search YouTube & SoundCloud for songs, artists, channels, albums, or paste a link."))

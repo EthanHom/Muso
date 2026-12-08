@@ -87,6 +87,18 @@ Below is the full chronological breakdown of every feature added on top of `main
 - **Streamlined & Removed:**
   - Removed Song Recognition (ShazamKit), Listen Together, Last.fm & ListenBrainz Scrobbling, the Liquid Glass toggle button, and the Pure Black dark mode toggle button (along with unused `Info.plist` microphone/local-network permissions).
 
+### Phase 7 — `7-feature/soundcloud-artist-pagination-performance`
+- **Expanded SoundCloud Artist Discovery (`SoundCloudService`, `ArtistDetailView`, `SearchViewModel`, `MainTabView`):**
+  - Fetches SoundCloud artist metadata, `/toptracks` (limit 50), `/tracks` (limit 50 + up to 3 `next_href` pagination pages targeting **60 playable full-length tracks**), `/albums`, and `/relatedartists` concurrently via `async let`.
+  - Hydrates SoundCloud artist albums/playlists (`sc_pl_<id>`) in batches via `/tracks?ids=...` so tapping albums/sets on SoundCloud artist pages opens and plays every track.
+  - Removed the 15-song display cap in `ArtistDetailView`, switched the track list to `LazyVStack`, added a header **Shuffle** button, and added 1-page `next_href` fallback pagination to SoundCloud track search (`limit: 40`).
+- **App-Wide Performance & Efficiency Optimizations:**
+  - **Native `ArtworkImageCache` (`MusicArtwork.swift`, `LiquidGlassSupport.swift`, `AVPlayerService.swift`):** Replaced uncached `AsyncImage` + main-thread `UIImage(contentsOfFile:)` + per-row `GeometryReader` with a 48 MB `NSCache` + 64 MB disk `URLCache`, off-main-thread `ImageIO` downsampling (`CGImageSourceCreateThumbnailAtIndex`), in-flight request coalescing, and cached Now Playing tint palettes.
+  - **O(1) Download Lookups & Throttled Progress (`DownloadManager.swift`, `MainTabView.swift`):** Replaced per-row O(N) array scans and main-thread `FileManager.fileExists` syscalls with in-memory `tracksByID` / `artworkURLByID` indexes, throttled download progress updates to `>= 2%` increments, and removed `@ObservedObject` download subscriptions from the root `MainTabView`.
+  - **Memoized Search Ranking & Precompiled Regex (`SearchViewModel.swift`, `SearchView.swift`):** Cached ranked results so SwiftUI body updates no longer re-run regex folding/sorting on every frame.
+  - **Coalesced SoundCloud `client_id` & Short-TTL Caches (`SoundCloudService.swift`):** Deduplicated concurrent cold-start `client_id` discovery via `clientIDTask` and cached search & artist profiles in memory.
+  - **Fast-Path `ArtistName`, Parallel `VideoArtistResolver`, Single-Pass `HomeView` Shelves & Background Play-Log I/O (`MusicVideoRow.swift`, `VideoArtistResolver.swift`, `HomeView.swift`, `ListeningHistoryStore.swift`):** Eliminated unnecessary `ObservableObject` row subscriptions, batched oEmbed lookups (6 concurrent), computed Home shelves once per render, and moved 2,000-event play-log writes off the main thread.
+
 ---
 
 ## Architecture & Dependencies

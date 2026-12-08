@@ -1321,26 +1321,24 @@ final class AVPlayerService: PlayerService, ObservableObject {
     }
 
     private func loadArtwork(for track: PlayableTrack, generation: UUID) {
-        if let localURL = localArtworkLookup?(track.id),
-           let image = UIImage(contentsOfFile: localURL.path) {
-            artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        let localURL = localArtworkLookup?(track.id)
+        let remoteURL = (track.artworkURL?.scheme?.lowercased() == "https") ? track.artworkURL : nil
+        guard localURL != nil || remoteURL != nil else { return }
+        if let key = ArtworkImageCache.cacheKey(localURL: localURL, remoteURL: remoteURL, maxPixelSize: 600),
+           let cached = ArtworkImageCache.shared.cachedImage(forKey: key) {
+            artwork = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
             updateNowPlaying()
             return
         }
-        guard let url = track.artworkURL,
-              url.scheme?.lowercased() == "https" else { return }
         artworkTask = Task { [weak self] in
-            do {
-                var request = URLRequest(url: url)
-                request.timeoutInterval = 15
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard !Task.isCancelled, let self, self.loadID == generation,
-                      let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                      data.count <= 5_000_000,
-                      let image = UIImage(data: data) else { return }
-                self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                self.updateNowPlaying()
-            } catch { /* Artwork is optional; audio continues. */ }
+            let image = await ArtworkImageCache.shared.image(
+                localURL: localURL,
+                remoteURL: remoteURL,
+                maxPixelSize: 600
+            )
+            guard !Task.isCancelled, let self, self.loadID == generation, let image else { return }
+            self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            self.updateNowPlaying()
         }
     }
 }

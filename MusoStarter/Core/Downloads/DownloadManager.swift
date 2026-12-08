@@ -7,7 +7,9 @@ final class DownloadManager: ObservableObject {
     static let backgroundSessionIdentifier = "niwong.MusoStarter.downloads"
     static let shared = DownloadManager()
 
-    @Published private(set) var tracks: [DownloadedTrack] = []
+    @Published private(set) var tracks: [DownloadedTrack] = [] {
+        didSet { rebuildIndexes() }
+    }
     @Published private(set) var states: [String: DownloadState] = [:]
     @Published private(set) var pendingVideos: [String: MusicVideo] = [:]
 
@@ -21,6 +23,9 @@ final class DownloadManager: ObservableObject {
     private var activeTasks: [String: URLSessionDownloadTask] = [:]
     private var pendingAudioInfo: [String: AudioStreamMetadata] = [:]
     private var backgroundCompletionHandlers: [String: () -> Void] = [:]
+    private var tracksByID: [String: DownloadedTrack] = [:]
+    private var artworkURLByID: [String: URL] = [:]
+    private var cachedTotalStorageBytes: Int64 = 0
     private let pathMonitor = NWPathMonitor()
     private var isOnExpensiveNetwork = false
 
@@ -44,6 +49,7 @@ final class DownloadManager: ObservableObject {
             self.states[track.id] = .downloaded
             self.pendingVideos.removeValue(forKey: track.id)
         }
+        rebuildIndexes()
         metadataStore.savePendingVideos(self.pendingVideos)
 
         let audioDir = metadataStore.audioDirectory
@@ -101,6 +107,22 @@ final class DownloadManager: ObservableObject {
         restoreInFlightTasks()
     }
 
+    private func rebuildIndexes() {
+        var byID: [String: DownloadedTrack] = Dictionary(minimumCapacity: tracks.count)
+        var artByID: [String: URL] = Dictionary(minimumCapacity: tracks.count)
+        var totalBytes: Int64 = 0
+        for track in tracks {
+            byID[track.id] = track
+            totalBytes += max(0, track.fileSizeBytes)
+            if let artURL = store.artworkURL(for: track) {
+                artByID[track.id] = artURL
+            }
+        }
+        tracksByID = byID
+        artworkURLByID = artByID
+        cachedTotalStorageBytes = totalBytes
+    }
+
     func configureResolver(_ resolver: YouTubeServing) {
         self.resolver = resolver
     }
@@ -112,7 +134,7 @@ final class DownloadManager: ObservableObject {
     }
 
     var totalStorageBytes: Int64 {
-        tracks.reduce(0) { $0 + max(0, $1.fileSizeBytes) }
+        cachedTotalStorageBytes
     }
 
     var formattedStorageSize: String {
@@ -120,18 +142,18 @@ final class DownloadManager: ObservableObject {
     }
 
     func state(for videoID: String) -> DownloadState {
-        if states[videoID] == nil, tracks.contains(where: { $0.id == videoID }) {
-            return .downloaded
+        if let state = states[videoID] {
+            return state
         }
-        return states[videoID] ?? .notDownloaded
+        return tracksByID[videoID] != nil ? .downloaded : .notDownloaded
     }
 
     func isDownloaded(_ videoID: String) -> Bool {
-        localAudioURL(for: videoID) != nil
+        tracksByID[videoID] != nil
     }
 
     func localAudioURL(for videoID: String) -> URL? {
-        guard let track = tracks.first(where: { $0.id == videoID }),
+        guard let track = tracksByID[videoID],
               let url = store.audioURL(for: track),
               FileManager.default.fileExists(atPath: url.path) else {
             return nil
@@ -140,7 +162,7 @@ final class DownloadManager: ObservableObject {
     }
 
     func localAudioInfo(for videoID: String) -> AudioStreamMetadata? {
-        guard let track = tracks.first(where: { $0.id == videoID }) else { return nil }
+        guard let track = tracksByID[videoID] else { return nil }
         if let info = track.audioInfo {
             return info.withOffline(true)
         }
@@ -149,8 +171,7 @@ final class DownloadManager: ObservableObject {
     }
 
     func localArtworkURL(for videoID: String) -> URL? {
-        guard let track = tracks.first(where: { $0.id == videoID }) else { return nil }
-        return store.artworkURL(for: track)
+        artworkURLByID[videoID]
     }
 
     func download(_ video: MusicVideo) {
@@ -434,7 +455,12 @@ final class DownloadManager: ObservableObject {
 
     private func handleProgress(videoID: String, progress: Double) {
         guard activeTasks[videoID] != nil || pendingVideos[videoID] != nil else { return }
-        states[videoID] = .downloading(progress: min(max(progress, 0), 1))
+        let clamped = min(max(progress, 0), 1)
+        if case .downloading(let previous) = states[videoID],
+           clamped > 0 && clamped < 1 && abs(clamped - previous) < 0.02 {
+            return
+        }
+        states[videoID] = .downloading(progress: clamped)
     }
 
     private func handleDownloadFinished(
@@ -445,7 +471,7 @@ final class DownloadManager: ObservableObject {
         activeTasks.removeValue(forKey: videoID)
         let audioInfo = pendingAudioInfo.removeValue(forKey: videoID)
         let video = pendingVideos.removeValue(forKey: videoID)
-            ?? tracks.first(where: { $0.id == videoID })?.video
+            ?? tracksByID[videoID]?.video
             ?? MusicVideo(id: videoID, title: "Downloaded Track", channelTitle: "YouTube", thumbnailURL: nil)
         store.savePendingVideos(pendingVideos)
 

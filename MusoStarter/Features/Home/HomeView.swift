@@ -14,47 +14,34 @@ struct HomeView: View {
     @State private var showsAccount = false
     @State private var showsCreatePlaylist = false
 
-    private var likedIDs: Set<String> {
-        Set(viewModel.liked.map(\.id)).union(YouTubeSyncService.shared.likedVideoIDs)
-    }
-
-    private var recentIDs: Set<String> {
-        Set(history.recent.map(\.id))
-    }
-
-    private var rawTopPicks: [MusicVideo] {
-        viewModel.recommendations.isEmpty ? viewModel.trending : viewModel.recommendations
-    }
-
-    private var topPicks: [MusicVideo] {
-        recs.filterByMood(rawTopPicks, mood: recs.selectedMood, likedIDs: likedIDs, recentIDs: recentIDs)
-    }
-
-    private var discoverNewTracks: [MusicVideo] {
+    private func computeShelves() -> (topPicks: [MusicVideo], discoverNew: [MusicVideo], stationSeeds: [MusicVideo]) {
+        let likedIDs = Set(viewModel.liked.map(\.id)).union(YouTubeSyncService.shared.likedVideoIDs)
+        let recentIDs = Set(history.recent.map(\.id))
+        let rawTop = viewModel.recommendations.isEmpty ? viewModel.trending : viewModel.recommendations
+        let topPicks = recs.filterByMood(rawTop, mood: recs.selectedMood, likedIDs: likedIDs, recentIDs: recentIDs)
         let pool = viewModel.recommendations + viewModel.trending
-        return Array(recs.discoverShelf(from: pool, recentIDs: recentIDs, likedIDs: likedIDs).prefix(12))
-    }
-
-    private var stationSeeds: [MusicVideo] {
-        var artists = Set<String>()
-        let pool = recs.filterBlocked(history.recent + viewModel.liked + topPicks)
-        return Array(pool.filter {
-            artists.insert($0.channelTitle.lowercased()).inserted
+        let discoverNew = Array(recs.discoverShelf(from: pool, recentIDs: recentIDs, likedIDs: likedIDs).prefix(12))
+        var seenArtists = Set<String>()
+        let stationPool = recs.filterBlocked(history.recent + viewModel.liked + topPicks)
+        let stationSeeds = Array(stationPool.filter {
+            seenArtists.insert($0.channelTitle.lowercased()).inserted
         }.prefix(12))
+        return (topPicks, discoverNew, stationSeeds)
     }
 
     var body: some View {
+        let shelves = computeShelves()
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 28) {
                     moodAndFamiliarityBar
-                    topPicksShelf
-                    if !discoverNewTracks.isEmpty {
-                        discoverSomethingNewShelf
+                    topPicksShelf(shelves.topPicks)
+                    if !shelves.discoverNew.isEmpty {
+                        discoverSomethingNewShelf(shelves.discoverNew)
                     }
                     recentShelf
                     playlistShelf
-                    stationShelf
+                    stationShelf(shelves.stationSeeds)
                     if let error = viewModel.errorMessage ?? viewModel.personalError {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(error).font(.footnote).foregroundStyle(.secondary)
@@ -141,7 +128,7 @@ struct HomeView: View {
         return "Balanced Mix"
     }
 
-    private var topPicksShelf: some View {
+    private func topPicksShelf(_ topPicks: [MusicVideo]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             heading("Top picks", subtitle: viewModel.recommendations.isEmpty ? "Discover your next favorite" : "Chosen for your listening")
             if topPicks.isEmpty {
@@ -155,7 +142,7 @@ struct HomeView: View {
                     ForEach(Array(topPicks.prefix(12).enumerated()), id: \.element.id) { index, video in
                         Button { player.playVideos(topPicks, startAt: index) } label: {
                             VStack(alignment: .leading, spacing: 10) {
-                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id))
+                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 560)
                                     .frame(width: 264, height: 264)
                                     .overlay(alignment: .bottomTrailing) {
                                         Image(systemName: "play.fill")
@@ -183,14 +170,14 @@ struct HomeView: View {
         }
     }
 
-    private var discoverSomethingNewShelf: some View {
+    private func discoverSomethingNewShelf(_ discoverNewTracks: [MusicVideo]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             heading("Discover something new", subtitle: "On-device picks tuned to your skips & completions")
             carousel {
                 ForEach(Array(discoverNewTracks.enumerated()), id: \.element.id) { index, video in
                     Button { player.playVideos(discoverNewTracks, startAt: index) } label: {
                         VStack(alignment: .leading, spacing: 8) {
-                            MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id))
+                            MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 360)
                                 .frame(width: 158, height: 158)
                             Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2)
                             ArtistName(video: video).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -213,7 +200,7 @@ struct HomeView: View {
                     ForEach(Array(history.recent.prefix(50).enumerated()), id: \.element.id) { index, video in
                         Button { player.playVideos(history.recent, startAt: index) } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id)).frame(width: 158, height: 158)
+                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 360).frame(width: 158, height: 158)
                                 Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2)
                                 ArtistName(video: video).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }.frame(width: 158, alignment: .leading)
@@ -237,7 +224,8 @@ struct HomeView: View {
                                 url: playlist.tracks.first?.thumbnailURL,
                                 localURL: library.customCoverURL(for: playlist)
                                     ?? playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.id) },
-                                symbol: "music.note.list"
+                                symbol: "music.note.list",
+                                maxPixelSize: 360
                             )
                                 .frame(width: 158, height: 158)
                             Text(playlist.name).font(.subheadline.weight(.medium)).lineLimit(2)
@@ -260,7 +248,7 @@ struct HomeView: View {
         }
     }
 
-    private var stationShelf: some View {
+    private func stationShelf(_ stationSeeds: [MusicVideo]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             heading("Stations", subtitle: "Start with a favorite. Keep discovering.")
             if stationSeeds.isEmpty {
@@ -270,7 +258,7 @@ struct HomeView: View {
                     ForEach(stationSeeds) { seed in
                         Button { player.playStation(seed: seed) } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                MusicArtwork(url: seed.thumbnailURL, localURL: downloads.localArtworkURL(for: seed.id), symbol: "dot.radiowaves.left.and.right")
+                                MusicArtwork(url: seed.thumbnailURL, localURL: downloads.localArtworkURL(for: seed.id), symbol: "dot.radiowaves.left.and.right", maxPixelSize: 420)
                                     .frame(width: 190, height: 190)
                                     .overlay(alignment: .bottomLeading) {
                                         Label("STATION", systemImage: "dot.radiowaves.left.and.right")

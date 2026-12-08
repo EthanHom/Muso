@@ -67,7 +67,7 @@ struct ArtistDetailView: View {
                     if !profile.topSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
-                                Text("Top Songs").font(.title3.bold())
+                                Text("Top Songs (\(profile.topSongs.count))").font(.title3.bold())
                                 Spacer()
                                 Button("Download All") {
                                     downloads.downloadAll(profile.topSongs)
@@ -76,8 +76,8 @@ struct ArtistDetailView: View {
                             }
                             .padding(.horizontal, 20)
 
-                            VStack(spacing: 4) {
-                                ForEach(Array(profile.topSongs.prefix(15).enumerated()), id: \.element.id) { idx, video in
+                            LazyVStack(spacing: 4) {
+                                ForEach(Array(profile.topSongs.enumerated()), id: \.element.id) { idx, video in
                                     HStack(spacing: 8) {
                                         Button {
                                             player.playVideos(profile.topSongs, startAt: idx)
@@ -86,7 +86,7 @@ struct ArtistDetailView: View {
                                                 Text("\(idx + 1)")
                                                     .font(.caption.monospacedDigit())
                                                     .foregroundStyle(.secondary)
-                                                    .frame(width: 22)
+                                                    .frame(width: 24)
                                                 MusicVideoRow(
                                                     video: video,
                                                     compact: true,
@@ -236,6 +236,13 @@ struct ArtistDetailView: View {
                         player.playVideos(songs)
                     } label: {
                         Label("Play", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        player.playVideos(songs.shuffled())
+                    } label: {
+                        Label("Shuffle", systemImage: "shuffle")
                     }
                     .buttonStyle(.bordered)
 
