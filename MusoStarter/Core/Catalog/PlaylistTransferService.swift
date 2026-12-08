@@ -61,9 +61,9 @@ struct BackupAudioSettings: Codable, Equatable, Sendable {
     let varispeedEnabled: Bool?
     let eqEnabled: Bool?
     let selectedPresetID: String?
-    let bandGainsDB: [Float]?
+    let bandGainsDB: [Double]?
     let loudnessNormalizationEnabled: Bool?
-    let volumeBoostDB: Float?
+    let volumeBoostDB: Double?
     let spatialAudioEnabled: Bool?
 
     nonisolated init(
@@ -77,9 +77,9 @@ struct BackupAudioSettings: Codable, Equatable, Sendable {
         varispeedEnabled: Bool? = nil,
         eqEnabled: Bool? = nil,
         selectedPresetID: String? = nil,
-        bandGainsDB: [Float]? = nil,
+        bandGainsDB: [Double]? = nil,
         loudnessNormalizationEnabled: Bool? = nil,
-        volumeBoostDB: Float? = nil,
+        volumeBoostDB: Double? = nil,
         spatialAudioEnabled: Bool? = nil
     ) {
         self.streamingQualityMode = streamingQualityMode

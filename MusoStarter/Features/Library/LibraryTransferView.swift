@@ -338,8 +338,8 @@ struct LibraryTransferView: View {
 
             let fx = AudioEffectsStore.shared
             if let eq = settings.eqEnabled { fx.eqEnabled = eq }
-            if let gains = settings.bandGainsDB, gains.count == EqualizerBand.allBands.count {
-                for (i, g) in gains.enumerated() { fx.setGain(g, forBand: i) }
+            if let gains = settings.bandGainsDB, gains.count == EqualizerPreset.bandFrequenciesHz.count {
+                for (i, g) in gains.enumerated() { fx.setBandGain(g, at: i) }
             }
             if let presetID = settings.selectedPresetID { fx.selectedPresetID = presetID }
             if let norm = settings.loudnessNormalizationEnabled { fx.loudnessNormalizationEnabled = norm }
