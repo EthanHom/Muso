@@ -139,7 +139,7 @@ final class SoundCloudPermalinkStore: @unchecked Sendable {
 
     nonisolated private let lock = NSLock()
     nonisolated private let storageKey = "muso.soundcloud.permalinks.v1"
-    nonisolated private var map: [String: String]
+    nonisolated(unsafe) private var map: [String: String]
 
     nonisolated private init() {
         self.map = UserDefaults.standard.dictionary(forKey: "muso.soundcloud.permalinks.v1") as? [String: String] ?? [:]
