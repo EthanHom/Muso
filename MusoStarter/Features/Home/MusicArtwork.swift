@@ -7,7 +7,7 @@ import UIKit
 final class ArtworkImageCache: @unchecked Sendable {
     nonisolated static let shared = ArtworkImageCache()
 
-    nonisolated private let memoryCache: NSCache<NSString, UIImage>
+    nonisolated(unsafe) private let memoryCache: NSCache<NSString, UIImage>
     nonisolated private let session: URLSession
     nonisolated private let coalescer = InFlightCoalescer()
 
