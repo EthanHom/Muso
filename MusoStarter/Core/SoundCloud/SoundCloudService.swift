@@ -548,6 +548,13 @@ actor SoundCloudService {
         self.session = session
     }
 
+    func clearCaches() {
+        cachedMedia.removeAll()
+        searchTracksCache.removeAll()
+        searchArtistsCache.removeAll()
+        artistProfileCache.removeAll()
+    }
+
     private func pruneCachesIfNeeded() {
         let now = Date()
         if cachedMedia.count > 400 {

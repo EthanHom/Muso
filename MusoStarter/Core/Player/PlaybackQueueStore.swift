@@ -458,14 +458,14 @@ final class PlaybackQueueStore: ObservableObject {
         savedTrackID = trackID
         savedPosition = position.isFinite && position >= 0 ? position : 0
         savedDuration = duration.isFinite && duration > 0 ? duration : savedDuration
-        save()
+        save(syncPublishedQueues: false)
     }
 
     func clearPlaybackPosition() {
         savedPosition = 0
         savedDuration = 0
         savedTrackID = current?.video.id
-        save()
+        save(syncPublishedQueues: false)
     }
 
     func restoredPlaybackPosition() -> (elapsed: Double, duration: Double) {
@@ -486,20 +486,21 @@ final class PlaybackQueueStore: ObservableObject {
         savedTrackID = current?.video.id
     }
 
-    private func syncActiveIntoSavedQueues() {
+    private func mergedSavedQueuesSnapshot() -> [SavedQueue] {
+        var copy = savedQueues
         let now = Date()
-        if let idx = savedQueues.firstIndex(where: { $0.id == activeQueueID }) {
-            savedQueues[idx].entries = entries
-            savedQueues[idx].index = index
-            savedQueues[idx].autoplay = autoplay
-            savedQueues[idx].repeatMode = repeatMode
-            savedQueues[idx].isShuffled = isShuffled
-            savedQueues[idx].unshuffledEntries = unshuffledEntries
-            savedQueues[idx].savedPosition = savedPosition
-            savedQueues[idx].savedDuration = savedDuration
-            savedQueues[idx].savedTrackID = savedTrackID
-            savedQueues[idx].preservesCollectionOrder = preservesCollectionOrder
-            savedQueues[idx].updatedAt = now
+        if let idx = copy.firstIndex(where: { $0.id == activeQueueID }) {
+            copy[idx].entries = entries
+            copy[idx].index = index
+            copy[idx].autoplay = autoplay
+            copy[idx].repeatMode = repeatMode
+            copy[idx].isShuffled = isShuffled
+            copy[idx].unshuffledEntries = unshuffledEntries
+            copy[idx].savedPosition = savedPosition
+            copy[idx].savedDuration = savedDuration
+            copy[idx].savedTrackID = savedTrackID
+            copy[idx].preservesCollectionOrder = preservesCollectionOrder
+            copy[idx].updatedAt = now
         } else {
             let defaultQueue = SavedQueue(
                 id: activeQueueID,
@@ -516,8 +517,13 @@ final class PlaybackQueueStore: ObservableObject {
                 preservesCollectionOrder: preservesCollectionOrder,
                 updatedAt: now
             )
-            savedQueues.insert(defaultQueue, at: 0)
+            copy.insert(defaultQueue, at: 0)
         }
+        return copy
+    }
+
+    private func syncActiveIntoSavedQueues() {
+        savedQueues = mergedSavedQueuesSnapshot()
     }
 
     private var isRestoring = false
@@ -562,9 +568,15 @@ final class PlaybackQueueStore: ObservableObject {
         let savedQueues: [SavedQueue]?
     }
 
-    private func save() {
+    private func save(syncPublishedQueues: Bool = true) {
         guard !isRestoring else { return }
-        syncActiveIntoSavedQueues()
+        let queuesForPersistence: [SavedQueue]
+        if syncPublishedQueues {
+            syncActiveIntoSavedQueues()
+            queuesForPersistence = savedQueues
+        } else {
+            queuesForPersistence = mergedSavedQueuesSnapshot()
+        }
         let snapshot = State(
             entries: entries,
             index: index,
@@ -579,7 +591,7 @@ final class PlaybackQueueStore: ObservableObject {
             isShuffled: isShuffled,
             unshuffledEntries: unshuffledEntries,
             activeQueueID: activeQueueID,
-            savedQueues: savedQueues
+            savedQueues: queuesForPersistence
         )
         if let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: key) }
     }

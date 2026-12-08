@@ -34,17 +34,16 @@ final class LibraryStore: ObservableObject {
     private var savedKey: String { "muso.savedTrackIDs.\(accountID ?? "guest")" }
     private var playlistsKey: String { "muso.playlists.\(accountID ?? "guest")" }
     nonisolated private static let activeAccountKey = "muso.library.activeAccount"
+    private let coversDirectory: URL
+    private var coverURLByPlaylistID: [UUID: URL] = [:]
 
-    private var coversDirectory: URL {
+    init(defaults: UserDefaults = .standard, userID: String? = nil) {
+        self.defaults = defaults
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = base.appendingPathComponent("Muso/PlaylistCovers", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
-    init(defaults: UserDefaults = .standard, userID: String? = nil) {
-        self.defaults = defaults
+        self.coversDirectory = dir
         accountID = userID
         restore()
     }
@@ -190,10 +189,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func customCoverURL(for playlist: UserPlaylist) -> URL? {
-        guard let fileName = playlist.customCoverFileName,
-              !fileName.contains("/"), !fileName.contains("..") else { return nil }
-        let url = coversDirectory.appendingPathComponent(fileName)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        coverURLByPlaylistID[playlist.id]
     }
 
     func setCustomCover(_ imageData: Data, for playlistID: UUID) {
@@ -208,6 +204,7 @@ final class LibraryStore: ObservableObject {
             var mutableURL = destination
             try? mutableURL.setResourceValues(values)
             playlists[index].customCoverFileName = fileName
+            coverURLByPlaylistID[playlistID] = destination
             savePlaylists()
         } catch {
             /* Keep existing artwork if disk write fails. */
@@ -221,6 +218,7 @@ final class LibraryStore: ObservableObject {
             try? FileManager.default.removeItem(at: url)
         }
         playlists[index].customCoverFileName = nil
+        coverURLByPlaylistID.removeValue(forKey: playlistID)
         savePlaylists()
     }
 
@@ -230,6 +228,7 @@ final class LibraryStore: ObservableObject {
             try? FileManager.default.removeItem(at: coversDirectory.appendingPathComponent(cover))
         }
         playlists.removeAll { $0.id == playlistID }
+        coverURLByPlaylistID.removeValue(forKey: playlistID)
         savePlaylists()
     }
 
@@ -240,11 +239,25 @@ final class LibraryStore: ObservableObject {
         return (try? JSONDecoder().decode([UserPlaylist].self, from: data)) ?? []
     }
 
+    private func rebuildCoverIndex() {
+        var map: [UUID: URL] = [:]
+        for playlist in playlists {
+            guard let fileName = playlist.customCoverFileName,
+                  !fileName.contains("/"), !fileName.contains("..") else { continue }
+            let url = coversDirectory.appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: url.path) {
+                map[playlist.id] = url
+            }
+        }
+        coverURLByPlaylistID = map
+    }
+
     private func restore() {
         savedTrackIDs = Set(defaults.stringArray(forKey: savedKey) ?? [])
         if let data = defaults.data(forKey: playlistsKey), let stored = try? JSONDecoder().decode([UserPlaylist].self, from: data) {
             playlists = stored
         } else { playlists = [] }
+        rebuildCoverIndex()
     }
 
     private func savePlaylists() {

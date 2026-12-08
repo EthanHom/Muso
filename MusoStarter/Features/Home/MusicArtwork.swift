@@ -42,6 +42,15 @@ final class ArtworkImageCache: @unchecked Sendable {
         memoryCache.removeAllObjects()
     }
 
+    nonisolated func clearAllCaches() {
+        memoryCache.removeAllObjects()
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
+
+    nonisolated var currentDiskUsageBytes: Int64 {
+        Int64(session.configuration.urlCache?.currentDiskUsage ?? 0)
+    }
+
     nonisolated private func store(_ image: UIImage, forKey key: String) {
         let cost = Int(image.size.width * image.scale * image.size.height * image.scale * 4)
         memoryCache.setObject(image, forKey: key as NSString, cost: max(1, cost))

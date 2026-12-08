@@ -36,10 +36,13 @@ struct FollowedArtist: Identifiable, Codable, Equatable, Hashable, Sendable {
 final class FollowedArtistsStore: ObservableObject {
     static let shared = FollowedArtistsStore()
 
-    @Published private(set) var artists: [FollowedArtist] = []
+    @Published private(set) var artists: [FollowedArtist] = [] {
+        didSet { followedIDs = Set(artists.map(\.id)) }
+    }
 
     private let defaults: UserDefaults
     private var accountID: String?
+    private var followedIDs: Set<String> = []
     private var storageKey: String { "muso.followedArtists.\(accountID ?? "guest")" }
     nonisolated private static let activeAccountKey = "muso.followedArtists.activeAccount"
 
@@ -55,7 +58,7 @@ final class FollowedArtistsStore: ObservableObject {
     }
 
     func isFollowed(_ artistID: String) -> Bool {
-        artists.contains { $0.id == artistID }
+        followedIDs.contains(artistID)
     }
 
     func toggleFollow(_ summary: ArtistSummary) {

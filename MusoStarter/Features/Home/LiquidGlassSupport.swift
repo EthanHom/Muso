@@ -138,7 +138,7 @@ struct DynamicArtworkBackground: View {
 }
 
 @MainActor
-private enum ArtworkColorExtractor {
+enum ArtworkColorExtractor {
     private struct RGB: Sendable {
         let r: Double
         let g: Double
@@ -146,6 +146,10 @@ private enum ArtworkColorExtractor {
     }
 
     private static var paletteCache: [String: (RGB, RGB)] = [:]
+
+    static func clearCache() {
+        paletteCache.removeAll()
+    }
 
     static func extractColors(localURL: URL?, remoteURL: URL?) async -> (primary: Color, secondary: Color)? {
         let cacheKey = (localURL?.path ?? "") + "|" + (remoteURL?.absoluteString ?? "")

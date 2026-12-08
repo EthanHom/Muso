@@ -21,6 +21,11 @@ final class VideoArtistResolver: ObservableObject {
         Self.needsArtist(video) ? (cache[video.id] ?? video.channelTitle) : video.channelTitle
     }
 
+    func clearCache() {
+        cache.removeAll()
+        defaults.removeObject(forKey: Self.cacheKey)
+    }
+
     func resolveForDisplay(_ video: MusicVideo) async {
         guard Self.needsArtist(video) else { return }
         if let task = pending[video.id] { _ = try? await task.value; return }
