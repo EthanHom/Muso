@@ -4,9 +4,10 @@ import Foundation
 @MainActor
 enum SoundCloudInput {
     nonisolated static let idPrefix = "sc_"
+    nonisolated static let artistIDPrefix = "sc_user_"
 
     nonisolated static func isSoundCloudID(_ id: String) -> Bool {
-        guard id.hasPrefix(idPrefix) else { return false }
+        guard id.hasPrefix(idPrefix), !id.hasPrefix(artistIDPrefix) else { return false }
         let rest = id.dropFirst(idPrefix.count)
         return !rest.isEmpty && rest.count <= 20 && rest.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains)
     }
@@ -18,6 +19,21 @@ enum SoundCloudInput {
 
     nonisolated static func makeTrackID(numericID: Int64) -> String {
         "\(idPrefix)\(numericID)"
+    }
+
+    nonisolated static func isSoundCloudArtistID(_ id: String) -> Bool {
+        guard id.hasPrefix(artistIDPrefix) else { return false }
+        let rest = id.dropFirst(artistIDPrefix.count)
+        return !rest.isEmpty && rest.count <= 20 && rest.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains)
+    }
+
+    nonisolated static func numericArtistID(from id: String) -> String? {
+        guard isSoundCloudArtistID(id) else { return nil }
+        return String(id.dropFirst(artistIDPrefix.count))
+    }
+
+    nonisolated static func makeArtistID(numericID: Int64) -> String {
+        "\(artistIDPrefix)\(numericID)"
     }
 
     /// Validates user-pasted SoundCloud track URLs strictly over HTTPS on official SoundCloud hosts.
@@ -160,6 +176,61 @@ enum SoundCloudParser {
             return pickByQuality(from: hls, quality: quality)
         }
         return candidates.first
+    }
+
+    /// Selects the best downloadable transcoding for SoundCloud: prefers progressive MP3/M4A,
+    /// then falls back to HLS MP3 (`audio/mpeg`) or HLS AAC (`audio/mp4`) which DownloadManager assembles natively.
+    nonisolated static func selectDownloadTranscoding(
+        from transcodings: [SoundCloudTranscoding],
+        quality: AudioQualityPreference
+    ) -> SoundCloudTranscoding? {
+        if let progressive = selectTranscoding(from: transcodings, quality: quality, requireProgressive: true) {
+            return progressive
+        }
+        let httpsOnly = transcodings.filter { $0.url.scheme?.lowercased() == "https" }
+        let fullStreams = httpsOnly.filter { !$0.isSnipped }
+        let pool = fullStreams.isEmpty ? httpsOnly : fullStreams
+        let hls = pool.filter(\.isHLS)
+        let hlsMP3 = hls.filter { $0.mimeType.lowercased().contains("mpeg") }
+        if !hlsMP3.isEmpty {
+            return pickByQuality(from: hlsMP3, quality: quality)
+        }
+        let hlsAAC = hls.filter { $0.mimeType.lowercased().contains("mp4") || $0.mimeType.lowercased().contains("aac") }
+        if !hlsAAC.isEmpty {
+            return pickByQuality(from: hlsAAC, quality: quality)
+        }
+        return hls.first
+    }
+
+    nonisolated static func extractArtistSummary(from userObject: [String: Any]) -> ArtistSummary? {
+        guard let rawID = (userObject["id"] as? NSNumber)?.int64Value, rawID > 0 else { return nil }
+        guard let name = (userObject["username"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        let followers = (userObject["followers_count"] as? NSNumber)?.intValue ?? 0
+        let trackCount = (userObject["track_count"] as? NSNumber)?.intValue ?? 0
+        var parts: [String] = ["SoundCloud"]
+        if followers > 0 {
+            parts.append("\(formatCompactCount(followers)) followers")
+        } else if trackCount > 0 {
+            parts.append("\(trackCount) tracks")
+        }
+        let avatar = SoundCloudInput.upgradeArtworkURL(userObject["avatar_url"] as? String)
+        return ArtistSummary(
+            id: SoundCloudInput.makeArtistID(numericID: rawID),
+            name: name,
+            subtitle: parts.joined(separator: " · "),
+            thumbnailURL: avatar
+        )
+    }
+
+    nonisolated private static func formatCompactCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.1fK", Double(count) / 1_000.0)
+        }
+        return "\(count)"
     }
 
     nonisolated private static func pickByQuality(
@@ -373,7 +444,7 @@ actor SoundCloudService {
         let artist = await MainActor.run { video.channelTitle }
         let artwork = await MainActor.run { video.thumbnailURL }
 
-        let resolved = try await resolveAudioSource(forTrackID: trackID, quality: quality, requireProgressive: false)
+        let resolved = try await resolveAudioSource(forTrackID: trackID, quality: quality, forDownload: false)
         return await MainActor.run {
             PlayableTrack(
                 id: trackID,
@@ -387,8 +458,72 @@ actor SoundCloudService {
         }
     }
 
+    func searchArtists(query: String, limit: Int = 10) async throws -> [ArtistSummary] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let data = try await apiRequest(
+            path: "/search/users",
+            queryItems: [
+                URLQueryItem(name: "q", value: trimmed),
+                URLQueryItem(name: "limit", value: String(min(max(1, limit), 20)))
+            ]
+        )
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let collection = json["collection"] as? [[String: Any]] else {
+            return []
+        }
+        return collection.compactMap { SoundCloudParser.extractArtistSummary(from: $0) }
+    }
+
+    func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile {
+        guard let numericID = SoundCloudInput.numericArtistID(from: artist.id) else {
+            throw SoundCloudError.trackNotFound
+        }
+        let userData = try? await apiRequest(path: "/users/\(numericID)", queryItems: [])
+        let userJSON = userData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let displayName = (userJSON?["username"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let description = (userJSON?["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let parsedSummary = userJSON.flatMap { SoundCloudParser.extractArtistSummary(from: $0) }
+        let subscribers = parsedSummary?.subtitle ?? artist.subtitle
+        let avatarURL = parsedSummary?.thumbnailURL ?? artist.thumbnailURL
+
+        let tracksData = try await apiRequest(
+            path: "/users/\(numericID)/tracks",
+            queryItems: [URLQueryItem(name: "limit", value: "25")]
+        )
+        var topTrackTuples: [(id: String, title: String, artist: String, artworkURL: URL?)] = []
+        if let json = try? JSONSerialization.jsonObject(with: tracksData) as? [String: Any],
+           let collection = json["collection"] as? [[String: Any]] {
+            for item in collection {
+                guard let parsed = SoundCloudParser.extractTrackSummary(from: item),
+                      !parsed.isSnippedOnly else { continue }
+                let transcodings = SoundCloudParser.parseTranscodings(from: item)
+                guard !transcodings.isEmpty else { continue }
+                cachedTranscodings[parsed.id] = transcodings
+                topTrackTuples.append((parsed.id, parsed.title, parsed.artist, parsed.artworkURL))
+            }
+        }
+        let snapshot = topTrackTuples
+        let finalName = (displayName?.isEmpty == false ? displayName! : artist.name)
+        return await MainActor.run {
+            let videos = snapshot.map {
+                MusicVideo(id: $0.id, title: $0.title, channelTitle: $0.artist, thumbnailURL: $0.artworkURL)
+            }
+            return ArtistProfile(
+                id: artist.id,
+                name: finalName,
+                description: description,
+                subscribers: subscribers,
+                thumbnailURL: avatarURL ?? videos.first?.thumbnailURL,
+                topSongs: videos,
+                albums: [],
+                relatedArtists: []
+            )
+        }
+    }
+
     func downloadableAudioSource(for trackID: String, quality: AudioQualityPreference) async throws -> DownloadableAudioSource {
-        try await resolveAudioSource(forTrackID: trackID, quality: quality, requireProgressive: true)
+        try await resolveAudioSource(forTrackID: trackID, quality: quality, forDownload: true)
     }
 
     // MARK: - Stream Resolution
@@ -396,7 +531,7 @@ actor SoundCloudService {
     private func resolveAudioSource(
         forTrackID trackID: String,
         quality: AudioQualityPreference,
-        requireProgressive: Bool
+        forDownload: Bool
     ) async throws -> DownloadableAudioSource {
         guard let numericID = SoundCloudInput.numericTrackID(from: trackID) else {
             throw SoundCloudError.trackNotFound
@@ -420,12 +555,14 @@ actor SoundCloudService {
             throw SoundCloudError.previewOnlyTrack
         }
 
-        guard let selected = SoundCloudParser.selectTranscoding(
-            from: transcodings,
-            quality: quality,
-            requireProgressive: requireProgressive
-        ) else {
-            throw requireProgressive ? SoundCloudError.hlsOnlyDownloadUnavailable : SoundCloudError.noStreamAvailable
+        let selected: SoundCloudTranscoding?
+        if forDownload {
+            selected = SoundCloudParser.selectDownloadTranscoding(from: transcodings, quality: quality)
+        } else {
+            selected = SoundCloudParser.selectTranscoding(from: transcodings, quality: quality, requireProgressive: false)
+        }
+        guard let selected else {
+            throw SoundCloudError.noStreamAvailable
         }
 
         let clientID = try await resolveClientID()
@@ -453,7 +590,7 @@ actor SoundCloudService {
             throw SoundCloudError.noStreamAvailable
         }
 
-        let container = selected.isHLS ? "HLS" : selected.fileExtension.uppercased()
+        let container = selected.isHLS ? (forDownload ? selected.fileExtension.uppercased() : "HLS") : selected.fileExtension.uppercased()
         let info = AudioStreamMetadata(
             codec: selected.codecName,
             container: container,
@@ -466,7 +603,8 @@ actor SoundCloudService {
             url: finalURL,
             fileExtension: selected.fileExtension,
             userAgent: Self.desktopUserAgent,
-            audioInfo: info
+            audioInfo: info,
+            isHLS: selected.isHLS
         )
     }
 

@@ -15,6 +15,7 @@ final class MusoPlaybackHub {
 
     /// Unified search resolver returning tracks from YouTube and/or SoundCloud.
     var searchTracks: ((String, String?) async -> [MusicVideo])?
+    var loadArtistProfile: ((ArtistSummary) async throws -> ArtistProfile)?
     var onOpenPlayerRequested: (() -> Void)?
 
     private init() {}
@@ -25,7 +26,8 @@ final class MusoPlaybackHub {
         history: ListeningHistoryStore,
         downloads: DownloadManager,
         auth: GoogleAuthStore,
-        searchTracks: @escaping (String, String?) async -> [MusicVideo]
+        searchTracks: @escaping (String, String?) async -> [MusicVideo],
+        loadArtistProfile: ((ArtistSummary) async throws -> ArtistProfile)? = nil
     ) {
         self.player = player
         self.library = library
@@ -33,6 +35,7 @@ final class MusoPlaybackHub {
         self.downloads = downloads
         self.auth = auth
         self.searchTracks = searchTracks
+        self.loadArtistProfile = loadArtistProfile
         WatchConnectivityManager.shared.activate()
         WatchConnectivityManager.shared.publishSnapshot()
         CarPlaySceneDelegate.refreshIfConnected()
@@ -43,24 +46,38 @@ final class MusoPlaybackHub {
         CarPlaySceneDelegate.refreshIfConnected()
     }
 
-    /// Searches local playlists, offline downloads, local files, and online catalogs (YouTube / SoundCloud) and starts playback.
+    /// Searches local playlists (including Liked Songs), offline downloads, local files, and online catalogs (YouTube / SoundCloud) and starts playback.
     @discardableResult
     func playQuery(_ rawQuery: String, source: String? = nil) async -> Bool {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, let player else { return false }
 
-        // 1. Check exact/close playlist name match in user's library first.
-        if source == nil || source == "all",
-           let playlist = library?.playlists.first(where: {
-               $0.name.localizedCaseInsensitiveCompare(query) == .orderedSame
-           }), !playlist.tracks.isEmpty {
-            player.playVideos(playlist.tracks)
-            onOpenPlayerRequested?()
-            notifyStateChanged()
-            return true
+        let normalizedPlaylistQuery = Self.cleanedPlaylistQuery(query)
+
+        // 1. Check Liked Songs playlist match.
+        if source == nil || source == "all" {
+            let lowered = normalizedPlaylistQuery.lowercased()
+            if ["liked", "liked songs", "my liked songs", "favorites", "favourites"].contains(lowered) {
+                if playLikedSongs() { return true }
+            }
         }
 
-        // 2. Check direct YouTube or SoundCloud URL.
+        // 2. Check exact or close playlist name match in user's library first.
+        if source == nil || source == "all", let playlists = library?.playlists {
+            let matched = playlists.first(where: {
+                $0.name.localizedCaseInsensitiveCompare(normalizedPlaylistQuery) == .orderedSame
+            }) ?? playlists.first(where: {
+                !normalizedPlaylistQuery.isEmpty && $0.name.localizedCaseInsensitiveContains(normalizedPlaylistQuery)
+            })
+            if let playlist = matched, !playlist.tracks.isEmpty {
+                player.playVideos(playlist.tracks)
+                onOpenPlayerRequested?()
+                notifyStateChanged()
+                return true
+            }
+        }
+
+        // 3. Check direct SoundCloud URL.
         if let scURL = SoundCloudInput.trackURL(from: query),
            let scTrack = try? await SoundCloudService.shared.resolveTrack(from: scURL) {
             player.playVideo(scTrack)
@@ -69,7 +86,7 @@ final class MusoPlaybackHub {
             return true
         }
 
-        // 3. Search online providers (YouTube / SoundCloud).
+        // 4. Search online providers (YouTube / SoundCloud).
         if let results = await searchTracks?(query, source), !results.isEmpty {
             player.playVideos(results)
             onOpenPlayerRequested?()
@@ -77,7 +94,7 @@ final class MusoPlaybackHub {
             return true
         }
 
-        // 4. Offline fallback: match downloaded songs or imported local files.
+        // 5. Offline fallback: match downloaded songs or imported local files.
         let offlinePool = (downloads?.tracks.map(\.video) ?? []) + LocalAudioLibraryStore.shared.tracks.map(\.asMusicVideo)
         let localMatches = offlinePool.filter {
             $0.title.localizedCaseInsensitiveContains(query) || $0.channelTitle.localizedCaseInsensitiveContains(query)
@@ -92,11 +109,35 @@ final class MusoPlaybackHub {
     }
 
     @discardableResult
-    func playPlaylist(id: UUID) -> Bool {
+    func playLikedSongs(shuffled: Bool = false, startAt index: Int = 0) -> Bool {
+        guard let player else { return false }
+        var tracks = YouTubeSyncService.shared.likedTracks
+        guard !tracks.isEmpty else { return false }
+        if shuffled {
+            tracks.shuffle()
+            player.playVideos(tracks, startAt: 0)
+        } else {
+            let safeIndex = min(max(0, index), tracks.count - 1)
+            player.playVideos(tracks, startAt: safeIndex)
+        }
+        onOpenPlayerRequested?()
+        notifyStateChanged()
+        return true
+    }
+
+    @discardableResult
+    func playPlaylist(id: UUID, shuffled: Bool = false, startAt index: Int = 0) -> Bool {
         guard let player,
               let playlist = library?.playlists.first(where: { $0.id == id }),
               !playlist.tracks.isEmpty else { return false }
-        player.playVideos(playlist.tracks)
+        var tracks = playlist.tracks
+        if shuffled {
+            tracks.shuffle()
+            player.playVideos(tracks, startAt: 0)
+        } else {
+            let safeIndex = min(max(0, index), tracks.count - 1)
+            player.playVideos(tracks, startAt: safeIndex)
+        }
         onOpenPlayerRequested?()
         notifyStateChanged()
         return true
@@ -151,7 +192,7 @@ final class MusoPlaybackHub {
     }
 
     func toggleLikeCurrent() {
-        guard let entry = player?.queueStore.current, let auth else { return }
+        guard let entry = player?.queueStore.current else { return }
         let wasLiked = YouTubeSyncService.shared.isLiked(entry.video.id)
         ContentFilterAndRecsStore.shared.recordLike(entry.video, liked: !wasLiked)
         Task {
@@ -163,5 +204,22 @@ final class MusoPlaybackHub {
     func seek(to seconds: Double) {
         player?.seek(to: seconds)
         notifyStateChanged()
+    }
+
+    nonisolated static func cleanedPlaylistQuery(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["my playlist ", "playlist ", "the playlist "] {
+            if text.lowercased().hasPrefix(prefix) {
+                text = String(text.dropFirst(prefix.count))
+                break
+            }
+        }
+        for suffix in [" playlist", " mix"] {
+            if text.lowercased().hasSuffix(suffix) {
+                text = String(text.dropLast(suffix.count))
+                break
+            }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

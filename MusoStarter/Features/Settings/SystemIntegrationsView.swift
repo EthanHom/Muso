@@ -24,11 +24,11 @@ struct SystemIntegrationsView: View {
                     Text("Voice commands you can say:")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text("• \"Hey Siri, play a song in Muso\"")
-                    Text("• \"Hey Siri, play my downloads in Muso\"")
-                    Text("• \"Hey Siri, pause Muso\"")
-                    Text("• \"Hey Siri, next song in Muso\"")
-                    Text("• \"Hey Siri, shuffle Muso\"")
+                    Text("• \"Hey Siri, play playlist Workout in Muso\"")
+                    Text("• \"Hey Siri, play my liked songs in Muso\"")
+                    Text("• \"Hey Siri, play a song on Muso\"")
+                    Text("• \"Hey Siri, play my downloads on Muso\"")
+                    Text("• \"Hey Siri, skip song in Muso\"")
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -55,7 +55,7 @@ struct SystemIntegrationsView: View {
 
             Section {
                 Label("CarPlay Audio Ready", systemImage: "car.fill")
-                Text("Includes Recent, Playlists, Offline Downloads, and Now Playing CarPlay templates (`CarPlaySceneDelegate`). Enable the Apple Developer CarPlay Audio entitlement in Xcode Signing & Capabilities to run on a CarPlay head unit or CarPlay Simulator.")
+                Text("Includes Playlists (with per-song tracklists & Liked Songs), Songs, Following Artists, Offline Downloads, and Now Playing CarPlay templates. Enable Apple's CarPlay Audio entitlement in Xcode Signing & Capabilities to run on a CarPlay head unit or CarPlay Simulator.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } header: {

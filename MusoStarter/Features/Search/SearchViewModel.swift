@@ -10,8 +10,17 @@ final class SearchViewModel: ObservableObject {
         var id: String { rawValue }
     }
 
+    enum ResultFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case songs = "Songs"
+        case artists = "Artists"
+        case playlists = "Playlists"
+        var id: String { rawValue }
+    }
+
     @Published var query = ""
     @Published var source: SearchSource = .all
+    @Published var filter: ResultFilter = .all
     @Published private(set) var video: MusicVideo?
     @Published private(set) var isLoading = false
     @Published private(set) var isResolvingPlayback = false
@@ -25,16 +34,19 @@ final class SearchViewModel: ObservableObject {
     private var accountSignals: [MusicVideo] = []
     private let searchService: YouTubeSearching?
     private let soundCloudSearch: ((String) async throws -> [MusicVideo])?
+    private let soundCloudArtistSearch: ((String) async throws -> [ArtistSummary])?
     private let service: YouTubeServing
 
     init(
         service: YouTubeServing,
         searchService: YouTubeSearching? = nil,
-        soundCloudSearch: ((String) async throws -> [MusicVideo])? = nil
+        soundCloudSearch: ((String) async throws -> [MusicVideo])? = nil,
+        soundCloudArtistSearch: ((String) async throws -> [ArtistSummary])? = nil
     ) {
         self.service = service
         self.searchService = searchService
         self.soundCloudSearch = soundCloudSearch
+        self.soundCloudArtistSearch = soundCloudArtistSearch
     }
 
     func setPersonalization(_ signals: [MusicVideo]) {
@@ -52,6 +64,19 @@ final class SearchViewModel: ObservableObject {
             case .track(let video): return "track:" + video.id
             case .collection(let collection): return "collection:" + collection.id
             }
+        }
+    }
+
+    var filteredRankedResults: [Result] {
+        switch filter {
+        case .all:
+            return rankedResults
+        case .songs:
+            return rankedResults.filter { if case .track = $0 { return true }; return false }
+        case .artists:
+            return rankedResults.filter { if case .artist = $0 { return true }; return false }
+        case .playlists:
+            return rankedResults.filter { if case .collection = $0 { return true }; return false }
         }
     }
 
@@ -179,12 +204,32 @@ final class SearchViewModel: ObservableObject {
                 mergeYouTubePage(page)
 
             case .soundCloud:
-                guard let soundCloudSearch else { return }
-                let scTracks = try await soundCloudSearch(searchedQuery)
+                guard soundCloudSearch != nil || soundCloudArtistSearch != nil else { return }
+                let term = searchedQuery
+                let scTrackFn = soundCloudSearch
+                let scArtistFn = soundCloudArtistSearch
+                async let tracksTask: Swift.Result<[MusicVideo], Error>? = {
+                    guard let scTrackFn else { return nil }
+                    do { return .success(try await scTrackFn(term)) }
+                    catch { return .failure(error) }
+                }()
+                async let artistsTask: [ArtistSummary] = {
+                    guard let scArtistFn else { return [] }
+                    return (try? await scArtistFn(term)) ?? []
+                }()
+                let tracksResult = await tracksTask
+                let scArtists = await artistsTask
                 try Task.checkCancellation()
                 guard request == generation else { return }
-                var ids = Set(results.map(\.id))
-                results += scTracks.filter { ids.insert($0.id).inserted }
+                if !scArtists.isEmpty {
+                    artists += scArtists.filter { item in !artists.contains { $0.id == item.id } }
+                }
+                if case .success(let scTracks) = tracksResult {
+                    var ids = Set(results.map(\.id))
+                    results += scTracks.filter { ids.insert($0.id).inserted }
+                } else if case .failure(let err) = tracksResult, artists.isEmpty {
+                    throw err
+                }
                 nextPageToken = nil
                 hasSearched = true
 
@@ -198,6 +243,7 @@ final class SearchViewModel: ObservableObject {
                 } else {
                     let ytService = searchService
                     let scSearch = soundCloudSearch
+                    let scArtistsSearch = soundCloudArtistSearch
                     let term = searchedQuery
                     async let ytTask: Swift.Result<YouTubeSearchPage, Error>? = {
                         guard let ytService else { return nil }
@@ -209,9 +255,14 @@ final class SearchViewModel: ObservableObject {
                         do { return .success(try await scSearch(term)) }
                         catch { return .failure(error) }
                     }()
+                    async let scArtistTask: [ArtistSummary] = {
+                        guard let scArtistsSearch else { return [] }
+                        return (try? await scArtistsSearch(term)) ?? []
+                    }()
 
                     let ytResult = await ytTask
                     let scResult = await scTask
+                    let scArtists = await scArtistTask
                     try Task.checkCancellation()
                     guard request == generation else { return }
 
@@ -221,6 +272,10 @@ final class SearchViewModel: ObservableObject {
                     } else if case .failure(let err) = ytResult {
                         if err is CancellationError { throw err }
                         firstError = err
+                    }
+                    if !scArtists.isEmpty {
+                        artists += scArtists.filter { item in !artists.contains { $0.id == item.id } }
+                        hasSearched = true
                     }
                     if case .success(let scTracks) = scResult {
                         var ids = Set(results.map(\.id))
@@ -255,6 +310,9 @@ final class SearchViewModel: ObservableObject {
     }
 
     func artistProfile(for artist: ArtistSummary) async throws -> ArtistProfile {
+        if SoundCloudInput.isSoundCloudArtistID(artist.id) {
+            return try await SoundCloudService.shared.artistProfile(for: artist)
+        }
         guard let searchService else { throw MusicDiscoveryError.invalidResponse }
         return try await searchService.artistProfile(for: artist)
     }

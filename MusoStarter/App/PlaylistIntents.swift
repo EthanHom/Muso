@@ -28,30 +28,67 @@ struct LibraryPlaylistEntity: AppEntity, Identifiable, Hashable {
 
 @available(iOS 16.0, *)
 struct LibraryPlaylistQuery: EntityStringQuery {
+    private func allEntities() -> [LibraryPlaylistEntity] {
+        var entities: [LibraryPlaylistEntity] = []
+        let likedTracks = YouTubeSyncService.likedTracksForCurrentAccount()
+        if !likedTracks.isEmpty {
+            entities.append(LibraryPlaylistEntity(id: YouTubeSyncService.likedPlaylistIdentifier, name: "Liked Songs"))
+        }
+        let userPlaylists = LibraryStore.playlistsForCurrentAccount()
+            .map { LibraryPlaylistEntity(id: $0.id.uuidString, name: $0.name) }
+        entities.append(contentsOf: userPlaylists)
+        return entities
+    }
+
     func entities(for identifiers: [String]) async throws -> [LibraryPlaylistEntity] {
-        let playlists = LibraryStore.playlistsForCurrentAccount()
-        return playlists.filter { identifiers.contains($0.id.uuidString) }
-            .map { LibraryPlaylistEntity(id: $0.id.uuidString, name: $0.name) }
+        let wanted = Set(identifiers)
+        return allEntities().filter { wanted.contains($0.id) }
     }
+
     func suggestedEntities() async throws -> [LibraryPlaylistEntity] {
-        LibraryStore.playlistsForCurrentAccount().map { LibraryPlaylistEntity(id: $0.id.uuidString, name: $0.name) }
+        allEntities()
     }
+
     func entities(matching string: String) async throws -> [LibraryPlaylistEntity] {
-        LibraryStore.playlistsForCurrentAccount()
-            .filter { $0.name.localizedCaseInsensitiveContains(string) }
-            .map { LibraryPlaylistEntity(id: $0.id.uuidString, name: $0.name) }
+        let cleaned = MusoPlaybackHub.cleanedPlaylistQuery(string)
+        let query = cleaned.isEmpty ? string.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        guard !query.isEmpty else { return allEntities() }
+        let all = allEntities()
+        let exact = all.filter { $0.name.localizedCaseInsensitiveCompare(query) == .orderedSame }
+        if !exact.isEmpty { return exact }
+        return all.filter {
+            $0.name.localizedCaseInsensitiveContains(query) || query.localizedCaseInsensitiveContains($0.name)
+        }
     }
 }
 
 @available(iOS 16.0, *)
 struct PlayLibraryPlaylistIntent: AppIntent {
-    static var title: LocalizedStringResource = "Play a Library Playlist"
-    static var description = IntentDescription("Start playing a playlist saved in your Muso library.")
+    static var title: LocalizedStringResource = "Play Playlist"
+    static var description = IntentDescription("Start playing a playlist or Liked Songs from your Muso library.")
     static var openAppWhenRun = true
-    @Parameter(title: "Playlist") var playlist: LibraryPlaylistEntity
+
+    @Parameter(title: "Playlist", requestValueDialog: IntentDialog("Which playlist should Muso play?"))
+    var playlist: LibraryPlaylistEntity
 
     func perform() async throws -> some IntentResult & OpensIntent {
+        if playlist.id == YouTubeSyncService.likedPlaylistIdentifier {
+            let url = URL(string: "muso://liked")!
+            return .result(opensIntent: OpenURLIntent(url))
+        }
         let url = URL(string: "muso://playlist/\(playlist.id)")!
+        return .result(opensIntent: OpenURLIntent(url))
+    }
+}
+
+@available(iOS 16.0, *)
+struct PlayLikedSongsIntent: AppIntent {
+    static var title: LocalizedStringResource = "Play Liked Songs"
+    static var description = IntentDescription("Start playing your Liked Songs playlist in Muso.")
+    static var openAppWhenRun = true
+
+    func perform() async throws -> some IntentResult & OpensIntent {
+        let url = URL(string: "muso://liked")!
         return .result(opensIntent: OpenURLIntent(url))
     }
 }
@@ -149,6 +186,26 @@ struct ToggleShuffleIntent: AppIntent {
 struct MusoAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
+            intent: PlayLibraryPlaylistIntent(),
+            phrases: [
+                "Play playlist \(\.$playlist) in \(.applicationName)",
+                "Play playlist \(\.$playlist) on \(.applicationName)",
+                "Play \(\.$playlist) playlist in \(.applicationName)",
+                "Play \(\.$playlist) on \(.applicationName)"
+            ],
+            shortTitle: "Play Playlist",
+            systemImageName: "music.note.list"
+        )
+        AppShortcut(
+            intent: PlayLikedSongsIntent(),
+            phrases: [
+                "Play my liked songs in \(.applicationName)",
+                "Play liked songs on \(.applicationName)"
+            ],
+            shortTitle: "Play Liked Songs",
+            systemImageName: "heart.fill"
+        )
+        AppShortcut(
             intent: PlaySongInMusoIntent(),
             phrases: [
                 "Play a song on \(.applicationName)",
@@ -157,15 +214,6 @@ struct MusoAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Play a Song",
             systemImageName: "play.circle.fill"
-        )
-        AppShortcut(
-            intent: PlayLibraryPlaylistIntent(),
-            phrases: [
-                "Play \(\.$playlist) on \(.applicationName)",
-                "Play my \(\.$playlist) playlist in \(.applicationName)"
-            ],
-            shortTitle: "Play Playlist",
-            systemImageName: "music.note.list"
         )
         AppShortcut(
             intent: PlayDownloadsIntent(),

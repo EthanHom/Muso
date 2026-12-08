@@ -140,11 +140,15 @@ final class AVPlayerService: PlayerService, ObservableObject {
             self.applyEffectiveVolume()
         }
 
-        self.preferences.$streamingQuality
+        NetworkQualityMonitor.shared.$effectiveStreamingQuality
             .dropFirst()
-            .sink { [weak self] _ in
+            .sink { [weak self] quality in
                 Task { @MainActor [weak self] in
-                    self?.invalidatePreloadsAndReschedule()
+                    guard let self else { return }
+                    if let currentItem = self.player.currentItem, !self.isPlayingOffline {
+                        currentItem.preferredPeakBitRate = AdaptiveStreamingPolicy.recommendedPeakBitRate(for: quality)
+                    }
+                    self.invalidatePreloadsAndReschedule()
                 }
             }
             .store(in: &cancellables)
@@ -600,7 +604,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             return
         }
 
-        let requestedQuality = preferences.streamingQuality
+        let requestedQuality = preferences.effectiveStreamingQuality
         let preferHLS = forceHLS || !effectsStore.makeParameters(trackLoudnessDB: nil).isProcessingActive
 
         if !isRecovery,
@@ -660,14 +664,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = preferences.varispeedEnabled ? .varispeed : .timeDomain
         if !track.streamURL.isFileURL {
-            switch preferences.streamingQuality {
-            case .low:
-                item.preferredPeakBitRate = 64_000
-            case .standard:
-                item.preferredPeakBitRate = 160_000
-            case .high:
-                item.preferredPeakBitRate = 0
-            }
+            item.preferredPeakBitRate = preferences.recommendedPeakBitRate
             if let forwardBufferSeconds {
                 item.preferredForwardBufferDuration = forwardBufferSeconds
             }
@@ -731,7 +728,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         let upcoming = upcomingOnlineEntries(limit: preloadLookaheadCount)
         let allowedIDs = Set(upcoming.map(\.video.id))
         let now = Date()
-        let requestedQuality = preferences.streamingQuality
+        let requestedQuality = preferences.effectiveStreamingQuality
         let preferHLS = !effectsStore.makeParameters(trackLoudnessDB: nil).isProcessingActive
 
         // Evict stale or out-of-window preloads to keep memory bounded.
@@ -965,13 +962,6 @@ final class AVPlayerService: PlayerService, ObservableObject {
                 }
                 self.persistPlaybackSession(force: true)
                 self.updateNowPlaying()
-                if ListenTogetherService.shared.role == .hosting, let entry = self.queueStore.current {
-                    ListenTogetherService.shared.broadcastPlayback(
-                        video: entry.video,
-                        isPlaying: self.isPlaying,
-                        elapsedTime: clamped
-                    )
-                }
             }
         }
     }
@@ -1026,6 +1016,11 @@ final class AVPlayerService: PlayerService, ObservableObject {
             }
             if elapsedTime > 3.0 {
                 streamRecoveryAttempts = 0
+                if !isPlayingOffline,
+                   let observed = player.currentItem?.accessLog()?.events.last?.observedBitrate,
+                   observed > 1_000 {
+                    NetworkQualityMonitor.shared.reportObservedBitrate(observed)
+                }
             }
         }
         updateCrossfadeIfNeeded()
@@ -1304,13 +1299,6 @@ final class AVPlayerService: PlayerService, ObservableObject {
                     updatedAt: Date()
                 )
             )
-            if ListenTogetherService.shared.role == .hosting, let entry = queueStore.current {
-                ListenTogetherService.shared.broadcastPlayback(
-                    video: entry.video,
-                    isPlaying: isPlaying,
-                    elapsedTime: elapsedTime
-                )
-            }
             MusoPlaybackHub.shared.notifyStateChanged()
         }
     }

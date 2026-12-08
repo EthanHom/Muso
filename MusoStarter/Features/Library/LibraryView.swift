@@ -10,7 +10,11 @@ struct LibraryView: View {
     @ObservedObject var history: ListeningHistoryStore
     @ObservedObject var auth: GoogleAuthStore
     @ObservedObject var localAudio: LocalAudioLibraryStore = LocalAudioLibraryStore.shared
+    @ObservedObject private var syncService: YouTubeSyncService = YouTubeSyncService.shared
+    @ObservedObject private var followedArtists: FollowedArtistsStore = FollowedArtistsStore.shared
     var searchResolver: (String) async -> MusicVideo? = { _ in nil }
+    var loadArtistProfile: (ArtistSummary) async throws -> ArtistProfile = { _ in throw MusicDiscoveryError.invalidResponse }
+    var loadCollectionTracks: (MusicCollection) async throws -> [MusicVideo] = { _ in throw MusicDiscoveryError.invalidResponse }
     @State private var showsCreatePlaylist = false
 
     private var savedTracks: [MusicTrack] { tracks.filter { library.savedTrackIDs.contains($0.id) } }
@@ -19,6 +23,66 @@ struct LibraryView: View {
         NavigationStack {
             List {
                 Section("Your Library") {
+                    NavigationLink {
+                        LikedSongsView(library: library, player: player, downloads: downloads, auth: auth)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                LinearGradient(
+                                    colors: [Color.purple, HomePalette.coral],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                Image(systemName: "heart.fill")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 40, height: 40)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Liked Songs").font(.headline)
+                                Text(syncService.likedTracks.isEmpty
+                                     ? "Tap the heart on any song to save it here"
+                                     : "\(syncService.likedTracks.count) song\(syncService.likedTracks.count == 1 ? "" : "s")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if !syncService.likedTracks.isEmpty {
+                                Button {
+                                    player.playVideos(syncService.likedTracks)
+                                } label: {
+                                    Image(systemName: "play.fill")
+                                        .foregroundStyle(HomePalette.coral)
+                                        .frame(width: 36, height: 36)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Play Liked Songs")
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    NavigationLink {
+                        FollowedArtistsView(
+                            player: player,
+                            library: library,
+                            downloads: downloads,
+                            loadProfile: loadArtistProfile,
+                            loadCollectionTracks: loadCollectionTracks
+                        )
+                    } label: {
+                        libraryHubRow(
+                            symbol: "person.2.fill",
+                            tint: Color.indigo,
+                            title: "Following",
+                            subtitle: followedArtists.artists.isEmpty
+                                ? "Artists & channels you follow"
+                                : "\(followedArtists.artists.count) artist\(followedArtists.artists.count == 1 ? "" : "s") & channel\(followedArtists.artists.count == 1 ? "" : "s")"
+                        )
+                    }
+
                     NavigationLink {
                         DownloadsView(downloads: downloads, player: player, library: library)
                     } label: {

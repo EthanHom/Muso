@@ -8,7 +8,6 @@ struct NowPlayingView: View {
     @State private var showsSpeedSheet = false
     @State private var showsEffects = false
     @State private var showsQueues = false
-    @State private var showsListenTogether = false
     @State private var showsSaveQueueAlert = false
     @State private var saveQueueName = ""
     @State private var saveQueueNotice: String?
@@ -23,7 +22,6 @@ struct NowPlayingView: View {
     @ObservedObject var auth: GoogleAuthStore
     @ObservedObject private var syncService: YouTubeSyncService = YouTubeSyncService.shared
     @ObservedObject private var customization: PlayerCustomizationStore = PlayerCustomizationStore.shared
-    @ObservedObject private var listenTogether: ListenTogetherService = ListenTogetherService.shared
     @ObservedObject private var sleepTimer: SleepTimerController
     @ObservedObject private var preferences: AudioPreferencesStore
     @ObservedObject private var effects: AudioEffectsStore
@@ -167,11 +165,6 @@ struct NowPlayingView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .sheet(isPresented: $showsListenTogether) {
-                ListenTogetherView(player: player)
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-            }
             .alert("Save Queue as Playlist", isPresented: $showsSaveQueueAlert) {
                 TextField("Playlist name", text: $saveQueueName)
                 Button("Save") { saveQueueAsPlaylist() }
@@ -215,17 +208,6 @@ struct NowPlayingView: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(HomePalette.coral.opacity(0.14), in: Capsule())
-                    }
-                    if listenTogether.isActive {
-                        Button { showsListenTogether = true } label: {
-                            Label("Room \(listenTogether.roomCode)", systemImage: "person.2.wave.2.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(HomePalette.coral)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(HomePalette.coral.opacity(0.14), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
                     }
                 }
                 HStack(spacing: 8) {
@@ -490,22 +472,6 @@ struct NowPlayingView: View {
             Button { MusoHaptics.trigger(); showsQueues = true } label: {
                 Label(player.queueStore.activeQueueName, systemImage: "rectangle.stack")
                     .font(.subheadline)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 44)
-            }
-            .buttonStyle(.plain)
-            .musoGlass(
-                enabled: appearance.liquidGlassEnabled,
-                in: Capsule(),
-                interactive: true,
-                fallback: Color(.tertiarySystemFill)
-            )
-
-        case .listenTogether:
-            Button { MusoHaptics.trigger(); showsListenTogether = true } label: {
-                Label(listenTogether.isActive ? listenTogether.roomCode : "Listen", systemImage: "person.2.wave.2")
-                    .font(.subheadline)
-                    .foregroundStyle(listenTogether.isActive ? HomePalette.coral : .primary)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 44)
             }

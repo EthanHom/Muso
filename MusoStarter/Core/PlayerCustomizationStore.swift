@@ -28,7 +28,6 @@ enum PlayerActionItem: String, CaseIterable, Identifiable, Codable, Sendable {
     case speed
     case sleepTimer
     case queues
-    case listenTogether
     case airPlay
 
     var id: String { rawValue }
@@ -43,7 +42,6 @@ enum PlayerActionItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .speed: return "Speed & Pitch"
         case .sleepTimer: return "Sleep Timer"
         case .queues: return "Saved Queues"
-        case .listenTogether: return "Listen Together"
         case .airPlay: return "AirPlay Output"
         }
     }
@@ -58,7 +56,6 @@ enum PlayerActionItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .speed: return "gauge.with.needle"
         case .sleepTimer: return "moon"
         case .queues: return "rectangle.stack"
-        case .listenTogether: return "person.2.wave.2"
         case .airPlay: return "airplayaudio"
         }
     }

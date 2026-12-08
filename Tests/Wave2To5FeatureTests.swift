@@ -145,15 +145,71 @@ func testWave2To5Features() async {
     precondition(htmlScripts.count == 2 && htmlScripts.last?.absoluteString == "https://a-v2.sndcdn.com/assets/1-def456.js")
 
     let scTrack = MusicVideo(id: "sc_424242", title: "Midnight Mix", channelTitle: "DJ Test", thumbnailURL: nil)
+    let scArtist = ArtistSummary(id: "sc_user_777", name: "DJ Test", subtitle: "SoundCloud · 12.5K followers", thumbnailURL: nil)
+    precondition(SoundCloudInput.isSoundCloudArtistID("sc_user_777"))
+    precondition(!SoundCloudInput.isSoundCloudID("sc_user_777"))
+    precondition(SoundCloudInput.numericArtistID(from: "sc_user_777") == "777")
+
+    let parsedSCArtist = SoundCloudParser.extractArtistSummary(from: [
+        "id": 99001,
+        "username": "ChillBeats",
+        "followers_count": 45200,
+        "avatar_url": "https://i1.sndcdn.com/avatars-123-large.jpg"
+    ])
+    precondition(parsedSCArtist?.id == "sc_user_99001" && parsedSCArtist?.name == "ChillBeats")
+    precondition(parsedSCArtist?.thumbnailURL?.absoluteString == "https://i1.sndcdn.com/avatars-123-t500x500.jpg")
+
+    // SoundCloud HLS download fallback (selectDownloadTranscoding) + HLSPlaylistParser
+    let dlFromHLS = SoundCloudParser.selectDownloadTranscoding(from: [scHLS], quality: .high)
+    precondition(dlFromHLS == scHLS)
+    let masterM3U8 = """
+    #EXTM3U
+    #EXT-X-STREAM-INF:BANDWIDTH=64000
+    low/playlist.m3u8
+    #EXT-X-STREAM-INF:BANDWIDTH=160000
+    high/playlist.m3u8
+    """
+    let baseURL = URL(string: "https://cf-hls-media.sndcdn.com/master.m3u8")!
+    let variant = HLSPlaylistParser.parseVariantURL(fromMasterPlaylist: masterM3U8, baseURL: baseURL)
+    precondition(variant?.absoluteString == "https://cf-hls-media.sndcdn.com/high/playlist.m3u8")
+    let mediaM3U8 = """
+    #EXTM3U
+    #EXT-X-MAP:URI="init.mp4"
+    #EXTINF:10.0,
+    seg0.m4s
+    #EXTINF:10.0,
+    https://cf-hls-media.sndcdn.com/high/seg1.m4s
+    """
+    let segments = HLSPlaylistParser.parseMediaSegments(fromPlaylist: mediaM3U8, baseURL: variant!)
+    precondition(segments.initMapURL?.absoluteString == "https://cf-hls-media.sndcdn.com/high/init.mp4")
+    precondition(segments.segmentURLs.count == 2)
+
+    // Auto Adaptive Streaming Policy
+    precondition(AdaptiveStreamingPolicy.recommendedQuality(connection: .wifi, observedBitrateBps: nil) == .high)
+    precondition(AdaptiveStreamingPolicy.recommendedQuality(connection: .wifi, observedBitrateBps: 80_000) == .standard)
+    precondition(AdaptiveStreamingPolicy.recommendedQuality(connection: .cellular, observedBitrateBps: nil) == .standard)
+    precondition(AdaptiveStreamingPolicy.recommendedQuality(connection: .cellular, observedBitrateBps: 90_000) == .low)
+    precondition(AdaptiveStreamingPolicy.recommendedQuality(connection: .cellular, observedBitrateBps: 600_000) == .high)
+    precondition(AdaptiveStreamingPolicy.recommendedQuality(connection: .constrained, observedBitrateBps: 900_000) == .low)
+    precondition(AdaptiveStreamingPolicy.recommendedPeakBitRate(for: .low) == 64_000)
+    precondition(AdaptiveStreamingPolicy.recommendedPeakBitRate(for: .standard) == 160_000)
+    precondition(AdaptiveStreamingPolicy.recommendedPeakBitRate(for: .high) == 0)
+
     let scModel = SearchViewModel(
         service: StubYouTubeService(),
         searchService: nil,
-        soundCloudSearch: { _ in [scTrack] }
+        soundCloudSearch: { _ in [scTrack] },
+        soundCloudArtistSearch: { _ in [scArtist] }
     )
     scModel.source = .soundCloud
     scModel.query = "midnight"
     await scModel.search()
     precondition(scModel.results.count == 1 && scModel.results.first?.id == "sc_424242")
+    precondition(scModel.artists.count == 1 && scModel.artists.first?.id == "sc_user_777")
+    scModel.filter = .artists
+    precondition(scModel.filteredRankedResults.count == 1)
+    scModel.filter = .songs
+    precondition(scModel.filteredRankedResults.count == 1)
 
-    print("Passed: Wave 2–6 EQ/DSP, M3U/CSV/Backup, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, and SoundCloud checks.")
+    print("Passed: Wave 2–6 EQ/DSP, M3U/CSV/Backup, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/Artists, and Auto Adaptive Streaming checks.")
 }

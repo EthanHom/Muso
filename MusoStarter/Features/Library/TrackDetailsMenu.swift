@@ -18,9 +18,16 @@ struct TrackDetailsMenu: View {
     @ObservedObject var downloads: DownloadManager
     var onDelete: (() -> Void)? = nil
     @State private var showsPlaylists = false
+    @ObservedObject private var syncService: YouTubeSyncService = YouTubeSyncService.shared
 
     var body: some View {
+        let liked = syncService.isLiked(video.id)
         Menu {
+            Button(liked ? "Remove from Liked Songs" : "Add to Liked Songs", systemImage: liked ? "heart.slash.fill" : "heart") {
+                ContentFilterAndRecsStore.shared.recordLike(video, liked: !liked)
+                Task { await syncService.toggleLike(video: video, auth: MusoPlaybackHub.shared.auth) }
+            }
+            Divider()
             Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue(video, next: true) }
             Button("Play last", systemImage: "text.append") { player.enqueue(video) }
             Button("Add to playlist", systemImage: "text.badge.plus") { showsPlaylists = true }

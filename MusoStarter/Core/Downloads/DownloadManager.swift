@@ -195,7 +195,11 @@ final class DownloadManager: ObservableObject {
                 if let info = source.audioInfo {
                     self.pendingAudioInfo[safeID] = info.withOffline(true)
                 }
-                self.startBackgroundDownload(for: normalizedVideo, source: source)
+                if source.isHLS {
+                    try await self.downloadHLSSegments(for: normalizedVideo, source: source)
+                } else {
+                    self.startBackgroundDownload(for: normalizedVideo, source: source)
+                }
             } catch is CancellationError {
                 self.clearPending(videoID: safeID)
             } catch {
@@ -257,6 +261,103 @@ final class DownloadManager: ObservableObject {
             return
         }
         backgroundCompletionHandlers[identifier] = completionHandler
+    }
+
+    /// Downloads and concatenates HLS audio segments (MP3 or fMP4/AAC with EXT-X-MAP) natively into a standalone offline file.
+    private func downloadHLSSegments(for video: MusicVideo, source: DownloadableAudioSource) async throws {
+        store.ensureDirectoriesExist()
+        states[video.id] = .downloading(progress: 0)
+        let wifiOnly = preferences.wifiOnlyDownloads
+        let session = artworkSession
+        let ua = source.userAgent
+
+        func fetchBytes(from url: URL) async throws -> Data {
+            guard DownloadPathSanitizer.validateHTTPS(url) else { throw DownloadError.insecureURL }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 30
+            req.allowsExpensiveNetworkAccess = !wifiOnly
+            req.allowsConstrainedNetworkAccess = !wifiOnly
+            if let ua, !ua.isEmpty {
+                req.setValue(ua, forHTTPHeaderField: "User-Agent")
+            }
+            let (data, resp) = try await session.data(for: req)
+            try Task.checkCancellation()
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
+                throw DownloadError.noDownloadableStream
+            }
+            return data
+        }
+
+        var playlistURL = source.url
+        let initialData = try await fetchBytes(from: playlistURL)
+        guard var playlistText = String(data: initialData, encoding: .utf8) else {
+            throw DownloadError.noDownloadableStream
+        }
+
+        // Follow master playlist variant if needed.
+        if let variantURL = HLSPlaylistParser.parseVariantURL(fromMasterPlaylist: playlistText, baseURL: playlistURL) {
+            playlistURL = variantURL
+            let variantData = try await fetchBytes(from: variantURL)
+            guard let text = String(data: variantData, encoding: .utf8) else {
+                throw DownloadError.noDownloadableStream
+            }
+            playlistText = text
+        }
+
+        let parsed = HLSPlaylistParser.parseMediaSegments(fromPlaylist: playlistText, baseURL: playlistURL)
+        guard !parsed.segmentURLs.isEmpty else {
+            throw DownloadError.noDownloadableStream
+        }
+
+        var orderedURLs: [URL] = []
+        if let initMap = parsed.initMapURL {
+            orderedURLs.append(initMap)
+        }
+        orderedURLs.append(contentsOf: parsed.segmentURLs)
+
+        let ext = DownloadPathSanitizer.sanitizedExtension(source.fileExtension)
+        let fileName = "\(video.id).\(ext)"
+        let destination = store.audioDirectory.appendingPathComponent(fileName)
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("muso-hls-\(UUID().uuidString).\(ext)")
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let handle = try FileHandle(forWritingTo: tempURL)
+        var totalBytes: Int64 = 0
+        let maxBytes: Int64 = 250 * 1024 * 1024
+        do {
+            for (index, segURL) in orderedURLs.enumerated() {
+                try Task.checkCancellation()
+                let chunk = try await fetchBytes(from: segURL)
+                totalBytes += Int64(chunk.count)
+                guard totalBytes <= maxBytes else {
+                    throw DownloadError.fileWriteFailed
+                }
+                try handle.write(contentsOf: chunk)
+                let progress = Double(index + 1) / Double(orderedURLs.count)
+                handleProgress(videoID: video.id, progress: progress)
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+
+        guard totalBytes > 0 else { throw DownloadError.fileWriteFailed }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: destination)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var mutableDest = destination
+        try? mutableDest.setResourceValues(values)
+
+        handleDownloadFinished(
+            videoID: video.id,
+            audioFileName: fileName,
+            fileSizeBytes: totalBytes
+        )
     }
 
     private func startBackgroundDownload(for video: MusicVideo, source: DownloadableAudioSource) {

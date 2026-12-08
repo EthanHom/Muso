@@ -9,6 +9,7 @@ struct SettingsView: View {
     @ObservedObject var trackResume: TrackResumeStore
     @ObservedObject var audioPreferences: AudioPreferencesStore = AudioPreferencesStore.shared
     @ObservedObject var audioEffects: AudioEffectsStore = AudioEffectsStore.shared
+    @ObservedObject var networkQuality: NetworkQualityMonitor = NetworkQualityMonitor.shared
     @State private var showsSoundEffects = false
 
     var body: some View {
@@ -21,8 +22,6 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    Toggle("Liquid Glass controls", isOn: $appearance.liquidGlassEnabled)
-                    Toggle("Pure Black dark mode", isOn: $appearance.pureBlackDarkMode)
                     Toggle("Dynamic artwork player background", isOn: $appearance.dynamicPlayerBackground)
                     NavigationLink {
                         PlayerCustomizationSettingsView()
@@ -44,12 +43,8 @@ struct SettingsView: View {
                         }
                     }
 
-                    Picker("Streaming quality", selection: $audioPreferences.streamingQuality) {
-                        ForEach(AudioQualityPreference.allCases) { quality in
-                            Text(quality.title).tag(quality)
-                        }
-                    }
-                    Text(audioPreferences.streamingQuality.detail)
+                    LabeledContent("Streaming quality", value: "Auto")
+                    Text("Adapts automatically to your connection and speed (\(networkQuality.statusSummary)).")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
 
@@ -161,11 +156,6 @@ struct SettingsView: View {
                         BlockedContentSettingsView()
                     } label: {
                         Label("Blocked Songs & Artists", systemImage: "hand.raised")
-                    }
-                    NavigationLink {
-                        ScrobblingSettingsView()
-                    } label: {
-                        Label("Last.fm & ListenBrainz Scrobbling", systemImage: "dot.radiowaves.left.and.right")
                     }
                 }
 

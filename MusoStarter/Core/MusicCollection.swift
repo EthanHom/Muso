@@ -1,7 +1,7 @@
 import Foundation
 
-struct MusicCollection: Identifiable, Equatable, Hashable {
-    enum Kind: String { case album = "Album", playlist = "Playlist" }
+struct MusicCollection: Identifiable, Equatable, Hashable, Sendable {
+    enum Kind: String, Sendable { case album = "Album", playlist = "Playlist" }
     let id: String
     let title: String
     let subtitle: String
@@ -14,9 +14,16 @@ struct ArtistSummary: Identifiable, Equatable, Hashable, Sendable {
     let name: String
     let subtitle: String
     let thumbnailURL: URL?
+
+    nonisolated init(id: String, name: String, subtitle: String, thumbnailURL: URL?) {
+        self.id = id
+        self.name = name
+        self.subtitle = subtitle
+        self.thumbnailURL = thumbnailURL
+    }
 }
 
-struct ArtistProfile: Identifiable, Equatable {
+struct ArtistProfile: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let description: String
