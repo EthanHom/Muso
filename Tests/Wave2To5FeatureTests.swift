@@ -195,6 +195,96 @@ func testWave2To5Features() async {
     precondition(AdaptiveStreamingPolicy.recommendedPeakBitRate(for: .standard) == 160_000)
     precondition(AdaptiveStreamingPolicy.recommendedPeakBitRate(for: .high) == 0)
 
+    // SoundCloud DRM/Opus filtering & track_authorization extraction
+    let scOpusHLS = SoundCloudTranscoding(url: URL(string: "https://api-v2.soundcloud.com/media/5/stream/hls")!, protocolName: "hls", mimeType: "audio/ogg; codecs=\"opus\"", quality: "sq", isSnipped: false)
+    let scEncryptedHLS = SoundCloudTranscoding(url: URL(string: "https://api-v2.soundcloud.com/media/6/stream/ctr-encrypted-hls")!, protocolName: "ctr-encrypted-hls", mimeType: "audio/mp4; codecs=\"mp4a.40.2\"", quality: "hq", isSnipped: false)
+    let rankedStream = SoundCloudParser.rankedTranscodings(from: [scOpusHLS, scEncryptedHLS, scHLS, scMP3], quality: .high, forDownload: false)
+    precondition(rankedStream == [scMP3, scHLS])
+    precondition(!rankedStream.contains(scOpusHLS) && !rankedStream.contains(scEncryptedHLS))
+    let rankedDownload = SoundCloudParser.rankedTranscodings(from: [scOpusHLS, scEncryptedHLS, scHLS], quality: .high, forDownload: true)
+    precondition(rankedDownload == [scHLS])
+    precondition(SoundCloudParser.extractTrackAuthorization(from: ["track_authorization": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.test"]) == "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.test")
+    precondition(SoundCloudParser.extractTrackAuthorization(from: ["track_authorization": "   "]) == nil)
+
+    // YouTube Music Top Result artist card (musicCardShelfRenderer) parsing
+    let ytArtistSearchJSON = """
+    {
+      "contents": {
+        "tabbedSearchResultsRenderer": {
+          "tabs": [{
+            "tabRenderer": {
+              "content": {
+                "sectionListRenderer": {
+                  "contents": [
+                    {
+                      "musicCardShelfRenderer": {
+                        "title": {
+                          "runs": [{
+                            "text": "ILLENIUM",
+                            "navigationEndpoint": {
+                              "browseEndpoint": {
+                                "browseId": "UCv0tIDoaBZCTXQ5LVjnJAaA",
+                                "browseEndpointContextSupportedConfigs": {
+                                  "browseEndpointContextMusicConfig": {
+                                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                  }
+                                }
+                              }
+                            }
+                          }]
+                        },
+                        "subtitle": { "runs": [{ "text": "Artist · 3.1M subscribers" }] },
+                        "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://lh3.googleusercontent.com/illenium.jpg" }] } } }
+                      }
+                    },
+                    {
+                      "musicShelfRenderer": {
+                        "contents": [{
+                          "musicResponsiveListItemRenderer": {
+                            "navigationEndpoint": {
+                              "browseEndpoint": {
+                                "browseId": "UCrelatedGryffin12345678",
+                                "browseEndpointContextSupportedConfigs": {
+                                  "browseEndpointContextMusicConfig": {
+                                    "pageType": "MUSIC_PAGE_TYPE_ARTIST"
+                                  }
+                                }
+                              }
+                            },
+                            "flexColumns": [
+                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Gryffin" }] } } },
+                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist" }] } } }
+                            ]
+                          }
+                        }]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }]
+        }
+      }
+    }
+    """
+    let parsedYTArtists = try! MusicCollectionParser.artists(from: Data(ytArtistSearchJSON.utf8))
+    precondition(parsedYTArtists.count == 2)
+    precondition(parsedYTArtists[0].id == "UCv0tIDoaBZCTXQ5LVjnJAaA" && parsedYTArtists[0].name == "ILLENIUM")
+    precondition(parsedYTArtists[1].name == "Gryffin")
+
+    // StreamingQualityMode (Auto default + Low / Medium / High) persistence & effective quality
+    let streamPrefs = AudioPreferencesStore(defaults: defaults)
+    precondition(streamPrefs.streamingQualityMode == .auto)
+    streamPrefs.streamingQualityMode = .low
+    precondition(streamPrefs.effectiveStreamingQuality == .low && streamPrefs.recommendedPeakBitRate == 64_000)
+    streamPrefs.streamingQualityMode = .medium
+    precondition(streamPrefs.effectiveStreamingQuality == .standard && streamPrefs.recommendedPeakBitRate == 160_000)
+    streamPrefs.streamingQualityMode = .high
+    precondition(streamPrefs.effectiveStreamingQuality == .high && streamPrefs.recommendedPeakBitRate == 0)
+    let restoredStreamPrefs = AudioPreferencesStore(defaults: defaults)
+    precondition(restoredStreamPrefs.streamingQualityMode == .high)
+
     let scModel = SearchViewModel(
         service: StubYouTubeService(),
         searchService: nil,
@@ -211,5 +301,5 @@ func testWave2To5Features() async {
     scModel.filter = .songs
     precondition(scModel.filteredRankedResults.count == 1)
 
-    print("Passed: Wave 2–6 EQ/DSP, M3U/CSV/Backup, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/Artists, and Auto Adaptive Streaming checks.")
+    print("Passed: Wave 2–6 EQ/DSP, M3U/CSV/Backup, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/DRM/Artists, YouTube Top Result Artists, and Streaming Quality Mode checks.")
 }

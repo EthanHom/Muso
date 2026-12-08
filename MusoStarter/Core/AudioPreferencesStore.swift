@@ -139,6 +139,42 @@ final class NetworkQualityMonitor: ObservableObject {
     }
 }
 
+enum StreamingQualityMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case auto
+    case low
+    case medium
+    case high
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Auto"
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .auto: return "Adapts automatically to your connection and speed"
+        case .low: return "Data saver (~48–64 kbps)"
+        case .medium: return "Balanced (~128 kbps)"
+        case .high: return "Best available (up to 256 kbps)"
+        }
+    }
+
+    nonisolated var fixedAudioQuality: AudioQualityPreference? {
+        switch self {
+        case .auto: return nil
+        case .low: return .low
+        case .medium: return .standard
+        case .high: return .high
+        }
+    }
+}
+
 enum AudioQualityPreference: String, CaseIterable, Identifiable, Codable, Sendable {
     case low
     case standard
@@ -149,7 +185,7 @@ enum AudioQualityPreference: String, CaseIterable, Identifiable, Codable, Sendab
     var title: String {
         switch self {
         case .low: return "Low"
-        case .standard: return "Standard"
+        case .standard: return "Medium"
         case .high: return "High"
         }
     }
@@ -246,16 +282,21 @@ struct AudioStreamMetadata: Codable, Equatable, Sendable {
 final class AudioPreferencesStore: ObservableObject {
     static let shared = AudioPreferencesStore()
 
-    /// Always-on adaptive streaming quality derived from live network type & speed.
+    /// User-selectable streaming quality mode: Auto (default adaptive) or explicit Low / Medium / High.
+    @Published var streamingQualityMode: StreamingQualityMode {
+        didSet { defaults.set(streamingQualityMode.rawValue, forKey: Self.streamingQualityModeKey) }
+    }
+
+    /// Effective streaming quality: adapts automatically when `streamingQualityMode == .auto`, or honors the user's explicit choice.
     var effectiveStreamingQuality: AudioQualityPreference {
-        NetworkQualityMonitor.shared.effectiveStreamingQuality
+        streamingQualityMode.fixedAudioQuality ?? NetworkQualityMonitor.shared.effectiveStreamingQuality
     }
 
     var recommendedPeakBitRate: Double {
-        NetworkQualityMonitor.shared.recommendedPeakBitRate
+        AdaptiveStreamingPolicy.recommendedPeakBitRate(for: effectiveStreamingQuality)
     }
 
-    /// Retained for persistence compatibility; active streaming uses `effectiveStreamingQuality` (Auto Adaptive).
+    /// Retained for persistence compatibility with earlier versions and tests.
     @Published var streamingQuality: AudioQualityPreference {
         didSet { defaults.set(streamingQuality.rawValue, forKey: Self.streamingQualityKey) }
     }
@@ -300,6 +341,7 @@ final class AudioPreferencesStore: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    private static let streamingQualityModeKey = "muso.audio.streamingQualityMode"
     private static let streamingQualityKey = "muso.audio.streamingQuality"
     private static let downloadQualityKey = "muso.audio.downloadQuality"
     private static let wifiOnlyDownloadsKey = "muso.downloads.wifiOnly"
@@ -312,6 +354,8 @@ final class AudioPreferencesStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.streamingQualityMode = defaults.string(forKey: Self.streamingQualityModeKey)
+            .flatMap(StreamingQualityMode.init(rawValue:)) ?? .auto
         self.streamingQuality = defaults.string(forKey: Self.streamingQualityKey)
             .flatMap(AudioQualityPreference.init(rawValue:)) ?? .high
         self.downloadQuality = defaults.string(forKey: Self.downloadQualityKey)

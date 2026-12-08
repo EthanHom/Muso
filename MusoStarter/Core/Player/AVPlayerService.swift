@@ -140,13 +140,26 @@ final class AVPlayerService: PlayerService, ObservableObject {
             self.applyEffectiveVolume()
         }
 
-        NetworkQualityMonitor.shared.$effectiveStreamingQuality
+        self.preferences.$streamingQualityMode
             .dropFirst()
-            .sink { [weak self] quality in
+            .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if let currentItem = self.player.currentItem, !self.isPlayingOffline {
-                        currentItem.preferredPeakBitRate = AdaptiveStreamingPolicy.recommendedPeakBitRate(for: quality)
+                        currentItem.preferredPeakBitRate = self.preferences.recommendedPeakBitRate
+                    }
+                    self.invalidatePreloadsAndReschedule()
+                }
+            }
+            .store(in: &cancellables)
+
+        NetworkQualityMonitor.shared.$effectiveStreamingQuality
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.preferences.streamingQualityMode == .auto else { return }
+                    if let currentItem = self.player.currentItem, !self.isPlayingOffline {
+                        currentItem.preferredPeakBitRate = self.preferences.recommendedPeakBitRate
                     }
                     self.invalidatePreloadsAndReschedule()
                 }
@@ -699,6 +712,10 @@ final class AVPlayerService: PlayerService, ObservableObject {
         return candidates
     }
 
+    private func effectivePreloadTTL(for trackID: String) -> TimeInterval {
+        SoundCloudInput.isSoundCloudID(trackID) ? min(preloadTTL, 4 * 60) : preloadTTL
+    }
+
     private func consumeValidPreload(
         for trackID: String,
         quality: AudioQualityPreference,
@@ -707,7 +724,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         guard let cached = preloadedTracks.removeValue(forKey: trackID) else { return nil }
         guard cached.quality == quality,
               cached.preferHLS == preferHLS,
-              Date().timeIntervalSince(cached.resolvedAt) < preloadTTL else {
+              Date().timeIntervalSince(cached.resolvedAt) < effectivePreloadTTL(for: trackID) else {
             return nil
         }
         if let item = cached.warmItem, item.status == .failed {
@@ -736,7 +753,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             allowedIDs.contains(id)
                 && entry.quality == requestedQuality
                 && entry.preferHLS == preferHLS
-                && now.timeIntervalSince(entry.resolvedAt) < preloadTTL
+                && now.timeIntervalSince(entry.resolvedAt) < effectivePreloadTTL(for: id)
         }
 
         // Ensure the top `preloadWarmItemCount` tracks already in cache have warm AVPlayerItems ready.

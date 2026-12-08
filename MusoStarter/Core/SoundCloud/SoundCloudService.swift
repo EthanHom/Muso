@@ -93,6 +93,18 @@ struct SoundCloudTranscoding: Equatable, Sendable {
         protocolName.lowercased() == "hls"
     }
 
+    nonisolated var isEncrypted: Bool {
+        let p = protocolName.lowercased()
+        return p.contains("encrypted") || p.contains("ctr") || p.contains("cbc")
+    }
+
+    nonisolated var isIOSCompatibleCodec: Bool {
+        guard !isEncrypted else { return false }
+        let mime = mimeType.lowercased()
+        guard !mime.contains("ogg"), !mime.contains("opus") else { return false }
+        return mime.contains("mpeg") || mime.contains("mp4") || mime.contains("aac")
+    }
+
     nonisolated var fileExtension: String {
         let mime = mimeType.lowercased()
         if mime.contains("mp4") || mime.contains("aac") { return "m4a" }
@@ -148,58 +160,78 @@ enum SoundCloudParser {
         quality: AudioQualityPreference,
         requireProgressive: Bool
     ) -> SoundCloudTranscoding? {
-        // Filter to HTTPS transcodings and prefer non-snipped full-length streams.
-        let httpsOnly = transcodings.filter { $0.url.scheme?.lowercased() == "https" }
-        let fullStreams = httpsOnly.filter { !$0.isSnipped }
-        let pool = fullStreams.isEmpty ? httpsOnly : fullStreams
-
-        // Filter to iOS AVPlayer-compatible codecs (MP3 / AAC / MP4; avoid raw OGG/Opus in progressive).
-        let nativeCompatible = pool.filter { t in
-            let mime = t.mimeType.lowercased()
-            return mime.contains("mpeg") || mime.contains("mp4") || mime.contains("aac") || t.isHLS
-        }
-        let candidates = nativeCompatible.isEmpty ? pool : nativeCompatible
-
+        let ranked = rankedTranscodings(from: transcodings, quality: quality, forDownload: false)
         if requireProgressive {
-            let progressive = candidates.filter(\.isProgressive)
-            guard !progressive.isEmpty else { return nil }
-            return pickByQuality(from: progressive, quality: quality)
+            return ranked.first(where: \.isProgressive)
         }
-
-        // For streaming, prefer progressive (enables full 10-band EQ/DSP tap), then fall back to HLS.
-        let progressive = candidates.filter(\.isProgressive)
-        if !progressive.isEmpty {
-            return pickByQuality(from: progressive, quality: quality)
-        }
-        let hls = candidates.filter(\.isHLS)
-        if !hls.isEmpty {
-            return pickByQuality(from: hls, quality: quality)
-        }
-        return candidates.first
+        return ranked.first
     }
 
     /// Selects the best downloadable transcoding for SoundCloud: prefers progressive MP3/M4A,
-    /// then falls back to HLS MP3 (`audio/mpeg`) or HLS AAC (`audio/mp4`) which DownloadManager assembles natively.
+    /// then falls back to unencrypted HLS MP3 (`audio/mpeg`) or HLS AAC (`audio/mp4`) which DownloadManager assembles natively.
     nonisolated static func selectDownloadTranscoding(
         from transcodings: [SoundCloudTranscoding],
         quality: AudioQualityPreference
     ) -> SoundCloudTranscoding? {
-        if let progressive = selectTranscoding(from: transcodings, quality: quality, requireProgressive: true) {
-            return progressive
-        }
-        let httpsOnly = transcodings.filter { $0.url.scheme?.lowercased() == "https" }
+        rankedTranscodings(from: transcodings, quality: quality, forDownload: true).first
+    }
+
+    /// Returns all unencrypted, iOS AVPlayer-compatible (MP3/AAC/MP4) transcodings ordered from best to fallback.
+    /// Excludes OGG/Opus and DRM-encrypted HLS streams that trigger AVPlayer `-1002` errors on iOS.
+    nonisolated static func rankedTranscodings(
+        from transcodings: [SoundCloudTranscoding],
+        quality: AudioQualityPreference,
+        forDownload: Bool
+    ) -> [SoundCloudTranscoding] {
+        let httpsOnly = transcodings.filter { $0.url.scheme?.lowercased() == "https" && !$0.isEncrypted }
         let fullStreams = httpsOnly.filter { !$0.isSnipped }
         let pool = fullStreams.isEmpty ? httpsOnly : fullStreams
-        let hls = pool.filter(\.isHLS)
-        let hlsMP3 = hls.filter { $0.mimeType.lowercased().contains("mpeg") }
-        if !hlsMP3.isEmpty {
-            return pickByQuality(from: hlsMP3, quality: quality)
+
+        // Strictly require iOS-native codecs (MP3 / AAC / MP4) so AVPlayer never receives OGG/Opus.
+        let compatible = pool.filter(\.isIOSCompatibleCodec)
+        guard !compatible.isEmpty else { return [] }
+
+        let progressive = orderByQuality(compatible.filter(\.isProgressive), quality: quality)
+        let hlsAll = compatible.filter(\.isHLS)
+
+        if forDownload {
+            // For offline file assembly, prefer progressive -> HLS MP3 (direct frame concat) -> HLS AAC (fMP4 EXT-X-MAP).
+            let hlsMP3 = orderByQuality(hlsAll.filter { $0.mimeType.lowercased().contains("mpeg") }, quality: quality)
+            let hlsAAC = orderByQuality(hlsAll.filter { !$0.mimeType.lowercased().contains("mpeg") }, quality: quality)
+            return progressive + hlsMP3 + hlsAAC
+        } else {
+            let hlsOrdered = orderByQuality(hlsAll, quality: quality)
+            return progressive + hlsOrdered
         }
-        let hlsAAC = hls.filter { $0.mimeType.lowercased().contains("mp4") || $0.mimeType.lowercased().contains("aac") }
-        if !hlsAAC.isEmpty {
-            return pickByQuality(from: hlsAAC, quality: quality)
+    }
+
+    nonisolated private static func orderByQuality(
+        _ list: [SoundCloudTranscoding],
+        quality: AudioQualityPreference
+    ) -> [SoundCloudTranscoding] {
+        let ascending = list.sorted { lhs, rhs in
+            if lhs.estimatedBitrateKbps != rhs.estimatedBitrateKbps {
+                return lhs.estimatedBitrateKbps < rhs.estimatedBitrateKbps
+            }
+            return lhs.codecName != "AAC" && rhs.codecName == "AAC"
         }
-        return hls.first
+        switch quality {
+        case .low:
+            return ascending
+        case .standard:
+            // Prefer ~128–160 kbps first, then higher, then lower.
+            let mid = ascending.filter { $0.estimatedBitrateKbps >= 128 && $0.estimatedBitrateKbps <= 192 }
+            let rest = ascending.filter { !($0.estimatedBitrateKbps >= 128 && $0.estimatedBitrateKbps <= 192) }.reversed()
+            return mid + rest
+        case .high:
+            return Array(ascending.reversed())
+        }
+    }
+
+    nonisolated static func extractTrackAuthorization(from trackObject: [String: Any]) -> String? {
+        guard let token = (trackObject["track_authorization"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else { return nil }
+        return token
     }
 
     nonisolated static func extractArtistSummary(from userObject: [String: Any]) -> ArtistSummary? {
@@ -231,26 +263,6 @@ enum SoundCloudParser {
             return String(format: "%.1fK", Double(count) / 1_000.0)
         }
         return "\(count)"
-    }
-
-    nonisolated private static func pickByQuality(
-        from list: [SoundCloudTranscoding],
-        quality: AudioQualityPreference
-    ) -> SoundCloudTranscoding? {
-        let sorted = list.sorted { lhs, rhs in
-            if lhs.estimatedBitrateKbps != rhs.estimatedBitrateKbps {
-                return lhs.estimatedBitrateKbps < rhs.estimatedBitrateKbps
-            }
-            return lhs.codecName == "AAC" && rhs.codecName != "AAC"
-        }
-        switch quality {
-        case .low:
-            return sorted.first
-        case .standard:
-            return sorted.first(where: { $0.estimatedBitrateKbps >= 128 }) ?? sorted.last
-        case .high:
-            return sorted.last
-        }
     }
 
     nonisolated static func parseTranscodings(from trackObject: [String: Any]) -> [SoundCloudTranscoding] {
@@ -347,11 +359,18 @@ enum SoundCloudParser {
 actor SoundCloudService {
     static let shared = SoundCloudService()
 
+    private struct CachedTrackMedia: Sendable {
+        let transcodings: [SoundCloudTranscoding]
+        let trackAuthorization: String?
+        let fetchedAt: Date
+    }
+
     private let session: URLSession
     private var cachedClientID: String?
     private var clientIDFetchedAt: Date?
     private let clientIDTTL: TimeInterval = 12 * 3600
-    private var cachedTranscodings: [String: [SoundCloudTranscoding]] = [:]
+    private let trackMediaTTL: TimeInterval = 4 * 60
+    private var cachedMedia: [String: CachedTrackMedia] = [:]
     /// Desktop browser UA ensures SoundCloud serves its desktop SPA with a-v2.sndcdn.com/assets/*.js bundles instead of m.soundcloud.com.
     private static let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -380,8 +399,13 @@ actor SoundCloudService {
         for item in collection {
             guard let parsed = SoundCloudParser.extractTrackSummary(from: item) else { continue }
             let transcodings = SoundCloudParser.parseTranscodings(from: item)
-            guard !parsed.isSnippedOnly, !transcodings.isEmpty else { continue }
-            cachedTranscodings[parsed.id] = transcodings
+            let compatible = SoundCloudParser.rankedTranscodings(from: transcodings, quality: .high, forDownload: false)
+            guard !parsed.isSnippedOnly, !compatible.isEmpty else { continue }
+            cachedMedia[parsed.id] = CachedTrackMedia(
+                transcodings: transcodings,
+                trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: item),
+                fetchedAt: Date()
+            )
             fullTracks.append((parsed.id, parsed.title, parsed.artist, parsed.artworkURL))
         }
 
@@ -404,7 +428,11 @@ actor SoundCloudService {
         }
         let transcodings = SoundCloudParser.parseTranscodings(from: json)
         if !transcodings.isEmpty {
-            cachedTranscodings[parsed.id] = transcodings
+            cachedMedia[parsed.id] = CachedTrackMedia(
+                transcodings: transcodings,
+                trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: json),
+                fetchedAt: Date()
+            )
         }
         return await MainActor.run {
             MusicVideo(id: parsed.id, title: parsed.title, channelTitle: parsed.artist, thumbnailURL: parsed.artworkURL)
@@ -426,8 +454,13 @@ actor SoundCloudService {
             guard let parsed = SoundCloudParser.extractTrackSummary(from: item),
                   !parsed.isSnippedOnly else { continue }
             let transcodings = SoundCloudParser.parseTranscodings(from: item)
-            guard !transcodings.isEmpty else { continue }
-            cachedTranscodings[parsed.id] = transcodings
+            let compatible = SoundCloudParser.rankedTranscodings(from: transcodings, quality: .high, forDownload: false)
+            guard !compatible.isEmpty else { continue }
+            cachedMedia[parsed.id] = CachedTrackMedia(
+                transcodings: transcodings,
+                trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: item),
+                fetchedAt: Date()
+            )
             results.append((parsed.id, parsed.title, parsed.artist, parsed.artworkURL))
         }
         let snapshot = results
@@ -498,8 +531,13 @@ actor SoundCloudService {
                 guard let parsed = SoundCloudParser.extractTrackSummary(from: item),
                       !parsed.isSnippedOnly else { continue }
                 let transcodings = SoundCloudParser.parseTranscodings(from: item)
-                guard !transcodings.isEmpty else { continue }
-                cachedTranscodings[parsed.id] = transcodings
+                let compatible = SoundCloudParser.rankedTranscodings(from: transcodings, quality: .high, forDownload: false)
+                guard !compatible.isEmpty else { continue }
+                cachedMedia[parsed.id] = CachedTrackMedia(
+                    transcodings: transcodings,
+                    trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: item),
+                    fetchedAt: Date()
+                )
                 topTrackTuples.append((parsed.id, parsed.title, parsed.artist, parsed.artworkURL))
             }
         }
@@ -528,6 +566,22 @@ actor SoundCloudService {
 
     // MARK: - Stream Resolution
 
+    private func fetchTrackMedia(numericID: String, trackID: String) async throws -> CachedTrackMedia {
+        let data = try await apiRequest(path: "/tracks/\(numericID)", queryItems: [])
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw SoundCloudError.trackNotFound
+        }
+        let fetched = SoundCloudParser.parseTranscodings(from: json)
+        guard !fetched.isEmpty else { throw SoundCloudError.noStreamAvailable }
+        let media = CachedTrackMedia(
+            transcodings: fetched,
+            trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: json),
+            fetchedAt: Date()
+        )
+        cachedMedia[trackID] = media
+        return media
+    }
+
     private func resolveAudioSource(
         forTrackID trackID: String,
         quality: AudioQualityPreference,
@@ -537,75 +591,127 @@ actor SoundCloudService {
             throw SoundCloudError.trackNotFound
         }
 
-        let transcodings: [SoundCloudTranscoding]
-        if let cached = cachedTranscodings[trackID], !cached.isEmpty {
-            transcodings = cached
+        // Prefer fresh cached media (< 4 minutes old); otherwise fetch fresh track_authorization + transcodings.
+        var usedCache = false
+        let initialMedia: CachedTrackMedia
+        if let cached = cachedMedia[trackID],
+           !cached.transcodings.isEmpty,
+           Date().timeIntervalSince(cached.fetchedAt) < trackMediaTTL {
+            initialMedia = cached
+            usedCache = true
         } else {
-            let data = try await apiRequest(path: "/tracks/\(numericID)", queryItems: [])
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw SoundCloudError.trackNotFound
-            }
-            let fetched = SoundCloudParser.parseTranscodings(from: json)
-            guard !fetched.isEmpty else { throw SoundCloudError.noStreamAvailable }
-            cachedTranscodings[trackID] = fetched
-            transcodings = fetched
+            initialMedia = try await fetchTrackMedia(numericID: numericID, trackID: trackID)
         }
 
-        if transcodings.allSatisfy(\.isSnipped) {
+        if let resolved = try await resolveFromMedia(initialMedia, quality: quality, forDownload: forDownload) {
+            return resolved
+        }
+
+        // If cached transcodings/track_authorization failed or expired, re-fetch fresh once and retry.
+        if usedCache {
+            cachedMedia.removeValue(forKey: trackID)
+            let freshMedia = try await fetchTrackMedia(numericID: numericID, trackID: trackID)
+            if let resolved = try await resolveFromMedia(freshMedia, quality: quality, forDownload: forDownload) {
+                return resolved
+            }
+        }
+
+        if initialMedia.transcodings.allSatisfy(\.isSnipped) {
             throw SoundCloudError.previewOnlyTrack
         }
+        throw SoundCloudError.noStreamAvailable
+    }
 
-        let selected: SoundCloudTranscoding?
-        if forDownload {
-            selected = SoundCloudParser.selectDownloadTranscoding(from: transcodings, quality: quality)
-        } else {
-            selected = SoundCloudParser.selectTranscoding(from: transcodings, quality: quality, requireProgressive: false)
+    private func resolveFromMedia(
+        _ media: CachedTrackMedia,
+        quality: AudioQualityPreference,
+        forDownload: Bool
+    ) async throws -> DownloadableAudioSource? {
+        if media.transcodings.allSatisfy(\.isSnipped) {
+            throw SoundCloudError.previewOnlyTrack
         }
-        guard let selected else {
-            throw SoundCloudError.noStreamAvailable
-        }
+        let candidates = SoundCloudParser.rankedTranscodings(
+            from: media.transcodings,
+            quality: quality,
+            forDownload: forDownload
+        )
+        guard !candidates.isEmpty else { return nil }
 
         let clientID = try await resolveClientID()
-        guard var components = URLComponents(url: selected.url, resolvingAgainstBaseURL: false) else {
-            throw SoundCloudError.noStreamAvailable
-        }
-        var items = components.queryItems ?? []
-        items.removeAll { $0.name == "client_id" }
-        items.append(URLQueryItem(name: "client_id", value: clientID))
-        components.queryItems = items
-        guard let mediaEndpoint = components.url else { throw SoundCloudError.noStreamAvailable }
+        for selected in candidates {
+            try Task.checkCancellation()
+            guard var components = URLComponents(url: selected.url, resolvingAgainstBaseURL: false) else {
+                continue
+            }
+            var items = components.queryItems ?? []
+            items.removeAll { $0.name == "client_id" || $0.name == "track_authorization" }
+            items.append(URLQueryItem(name: "client_id", value: clientID))
+            if let auth = media.trackAuthorization, !auth.isEmpty {
+                items.append(URLQueryItem(name: "track_authorization", value: auth))
+            }
+            components.queryItems = items
+            guard let mediaEndpoint = components.url else { continue }
 
-        var req = URLRequest(url: mediaEndpoint)
-        req.timeoutInterval = 15
-        req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
-        req.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
-        let (data, response) = try await session.data(for: req)
-        try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let finalURLString = json["url"] as? String,
-              let finalURL = URL(string: finalURLString),
-              finalURL.scheme?.lowercased() == "https" else {
-            throw SoundCloudError.noStreamAvailable
-        }
+            var req = URLRequest(url: mediaEndpoint)
+            req.timeoutInterval = 15
+            req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+            req.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
+            guard let (data, response) = try? await session.data(for: req) else { continue }
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse else { continue }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                cachedClientID = nil
+                clientIDFetchedAt = nil
+                continue
+            }
+            guard (200..<300).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let finalURLString = json["url"] as? String,
+                  let finalURL = URL(string: finalURLString),
+                  finalURL.scheme?.lowercased() == "https",
+                  let host = finalURL.host, !host.isEmpty else {
+                continue
+            }
 
-        let container = selected.isHLS ? (forDownload ? selected.fileExtension.uppercased() : "HLS") : selected.fileExtension.uppercased()
-        let info = AudioStreamMetadata(
-            codec: selected.codecName,
-            container: container,
-            bitrateKbps: selected.estimatedBitrateKbps,
-            sampleRateHz: 44100,
-            channels: 2,
-            isOffline: false
-        )
-        return DownloadableAudioSource(
-            url: finalURL,
-            fileExtension: selected.fileExtension,
-            userAgent: Self.desktopUserAgent,
-            audioInfo: info,
-            isHLS: selected.isHLS
-        )
+            // Guard against DRM-encrypted HLS playlists (skd:// / SAMPLE-AES / AES-128 / CTR) that trigger AVPlayer -1002.
+            if selected.isHLS {
+                var probe = URLRequest(url: finalURL)
+                probe.timeoutInterval = 10
+                probe.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                if let (m3uData, m3uResp) = try? await session.data(for: probe),
+                   let m3uHTTP = m3uResp as? HTTPURLResponse, (200..<300).contains(m3uHTTP.statusCode),
+                   let m3uText = String(data: m3uData, encoding: .utf8) {
+                    let upper = m3uText.uppercased()
+                    if upper.contains("SKD://")
+                        || upper.contains("SAMPLE-AES")
+                        || upper.contains("METHOD=AES-128")
+                        || upper.contains("METHOD=CTR") {
+                        continue
+                    }
+                } else {
+                    continue
+                }
+            }
+
+            let container = selected.isHLS ? (forDownload ? selected.fileExtension.uppercased() : "HLS") : selected.fileExtension.uppercased()
+            let info = AudioStreamMetadata(
+                codec: selected.codecName,
+                container: container,
+                bitrateKbps: selected.estimatedBitrateKbps,
+                sampleRateHz: 44100,
+                channels: 2,
+                isOffline: false
+            )
+            return DownloadableAudioSource(
+                url: finalURL,
+                fileExtension: selected.fileExtension,
+                userAgent: Self.desktopUserAgent,
+                audioInfo: info,
+                isHLS: selected.isHLS
+            )
+        }
+        return nil
     }
 
     // MARK: - API v2 Transport & Public Client ID Discovery

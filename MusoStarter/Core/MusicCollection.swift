@@ -59,6 +59,32 @@ enum MusicCollectionParser {
         func walk(_ value: Any) {
             if let array = value as? [Any] { array.forEach(walk); return }
             guard let object = value as? [String: Any] else { return }
+            if let card = object["musicCardShelfRenderer"] as? [String: Any] {
+                let titleObject = card["title"]
+                let endpoint = (card["onTap"] as? [String: Any])?["browseEndpoint"] as? [String: Any]
+                    ?? (card["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any]
+                    ?? find("browseEndpoint", in: titleObject ?? [:]) as? [String: Any]
+                if let endpoint, let id = endpoint["browseId"] as? String {
+                    let pageType = find("pageType", in: endpoint) as? String ?? ""
+                    let kind: MusicCollection.Kind?
+                    if pageType == "MUSIC_PAGE_TYPE_ALBUM" || id.hasPrefix("MPRE") { kind = .album }
+                    else if pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || id.hasPrefix("VL") { kind = .playlist }
+                    else { kind = nil }
+                    let title = text(titleObject)
+                    if let kind, !title.isEmpty, seen.insert(id).inserted {
+                        let thumbs = find("thumbnails", in: card["thumbnail"] ?? [:]) as? [[String: Any]] ?? []
+                        results.append(MusicCollection(
+                            id: id,
+                            title: title,
+                            subtitle: text(card["subtitle"]),
+                            thumbnailURL: (thumbs.last?["url"] as? String).flatMap(URL.init(string:)),
+                            kind: kind
+                        ))
+                    }
+                }
+                if let contents = card["contents"] { walk(contents) }
+                return
+            }
             for name in ["musicResponsiveListItemRenderer", "musicTwoRowItemRenderer"] {
                 if let row = object[name] as? [String: Any] {
                     let columns = (row["flexColumns"] as? [[String: Any]] ?? []).compactMap { $0["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any] }
@@ -92,9 +118,35 @@ enum MusicCollectionParser {
         if (json as? [String: Any])?["error"] != nil { throw MusicDiscoveryError.invalidResponse }
         var results: [ArtistSummary] = []
         var seen = Set<String>()
+        func isArtistOrChannel(pageType: String, id: String) -> Bool {
+            pageType == "MUSIC_PAGE_TYPE_ARTIST"
+                || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL"
+                || (pageType.isEmpty && id.hasPrefix("UC"))
+        }
         func walk(_ value: Any) {
             if let array = value as? [Any] { array.forEach(walk); return }
             guard let object = value as? [String: Any] else { return }
+            if let card = object["musicCardShelfRenderer"] as? [String: Any] {
+                let titleObject = card["title"]
+                let endpoint = (card["onTap"] as? [String: Any])?["browseEndpoint"] as? [String: Any]
+                    ?? (card["navigationEndpoint"] as? [String: Any])?["browseEndpoint"] as? [String: Any]
+                    ?? find("browseEndpoint", in: titleObject ?? [:]) as? [String: Any]
+                if let endpoint, let id = endpoint["browseId"] as? String {
+                    let pageType = find("pageType", in: endpoint) as? String ?? ""
+                    let title = text(titleObject)
+                    if isArtistOrChannel(pageType: pageType, id: id), !title.isEmpty, seen.insert(id).inserted {
+                        let thumbs = find("thumbnails", in: card["thumbnail"] ?? [:]) as? [[String: Any]] ?? []
+                        results.append(ArtistSummary(
+                            id: id,
+                            name: title,
+                            subtitle: text(card["subtitle"]),
+                            thumbnailURL: (thumbs.last?["url"] as? String).flatMap(URL.init(string:))
+                        ))
+                    }
+                }
+                if let contents = card["contents"] { walk(contents) }
+                return
+            }
             for name in ["musicResponsiveListItemRenderer", "musicTwoRowItemRenderer"] {
                 if let row = object[name] as? [String: Any] {
                     let columns = (row["flexColumns"] as? [[String: Any]] ?? []).compactMap { $0["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any] }
@@ -103,7 +155,7 @@ enum MusicCollectionParser {
                         ?? find("browseEndpoint", in: titleObject ?? [:]) as? [String: Any]
                     guard let endpoint, let id = endpoint["browseId"] as? String else { return }
                     let pageType = find("pageType", in: endpoint) as? String ?? ""
-                    guard pageType == "MUSIC_PAGE_TYPE_ARTIST" || (pageType.isEmpty && id.hasPrefix("UC")) else { return }
+                    guard isArtistOrChannel(pageType: pageType, id: id) else { return }
                     let title = text(titleObject)
                     guard !title.isEmpty, seen.insert(id).inserted else { return }
                     let thumbs = find("thumbnails", in: row["thumbnail"] ?? [:]) as? [[String: Any]] ?? []

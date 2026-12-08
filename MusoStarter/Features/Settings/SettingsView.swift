@@ -43,8 +43,14 @@ struct SettingsView: View {
                         }
                     }
 
-                    LabeledContent("Streaming quality", value: "Auto")
-                    Text("Adapts automatically to your connection and speed (\(networkQuality.statusSummary)).")
+                    Picker("Streaming quality", selection: $audioPreferences.streamingQualityMode) {
+                        ForEach(StreamingQualityMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Text(audioPreferences.streamingQualityMode == .auto
+                         ? "Adapts automatically to your connection and speed (\(networkQuality.statusSummary))."
+                         : audioPreferences.streamingQualityMode.detail)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
 

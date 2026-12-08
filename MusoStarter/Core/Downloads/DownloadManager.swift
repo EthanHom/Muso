@@ -280,6 +280,10 @@ final class DownloadManager: ObservableObject {
             if let ua, !ua.isEmpty {
                 req.setValue(ua, forHTTPHeaderField: "User-Agent")
             }
+            if let host = url.host?.lowercased(), host.hasSuffix("sndcdn.com") || host.hasSuffix("soundcloud.com") {
+                req.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+                req.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
+            }
             let (data, resp) = try await session.data(for: req)
             try Task.checkCancellation()
             guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
@@ -304,6 +308,14 @@ final class DownloadManager: ObservableObject {
             playlistText = text
         }
 
+        let upperManifest = playlistText.uppercased()
+        if upperManifest.contains("SKD://")
+            || upperManifest.contains("SAMPLE-AES")
+            || upperManifest.contains("METHOD=AES-128")
+            || upperManifest.contains("METHOD=CTR") {
+            throw DownloadError.noDownloadableStream
+        }
+
         let parsed = HLSPlaylistParser.parseMediaSegments(fromPlaylist: playlistText, baseURL: playlistURL)
         guard !parsed.segmentURLs.isEmpty else {
             throw DownloadError.noDownloadableStream
@@ -315,10 +327,8 @@ final class DownloadManager: ObservableObject {
         }
         orderedURLs.append(contentsOf: parsed.segmentURLs)
 
-        let ext = DownloadPathSanitizer.sanitizedExtension(source.fileExtension)
-        let fileName = "\(video.id).\(ext)"
-        let destination = store.audioDirectory.appendingPathComponent(fileName)
-        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("muso-hls-\(UUID().uuidString).\(ext)")
+        var ext = DownloadPathSanitizer.sanitizedExtension(source.fileExtension)
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("muso-hls-\(UUID().uuidString).tmp")
         FileManager.default.createFile(atPath: tempURL.path, contents: nil)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
@@ -329,6 +339,18 @@ final class DownloadManager: ObservableObject {
             for (index, segURL) in orderedURLs.enumerated() {
                 try Task.checkCancellation()
                 let chunk = try await fetchBytes(from: segURL)
+                // If an HLS AAC stream delivers raw ADTS frames without an fMP4 EXT-X-MAP init segment,
+                // save as .aac so AVPlayer recognizes the container cleanly offline.
+                if index == 0, parsed.initMapURL == nil, ext == "m4a", chunk.count >= 3 {
+                    let b0 = chunk[chunk.startIndex]
+                    let b1 = chunk[chunk.startIndex + 1]
+                    let b2 = chunk[chunk.startIndex + 2]
+                    let isADTS = (b0 == 0xFF && (b1 & 0xF0) == 0xF0)
+                    let isID3 = (b0 == 0x49 && b1 == 0x44 && b2 == 0x33)
+                    if isADTS || isID3 {
+                        ext = "aac"
+                    }
+                }
                 totalBytes += Int64(chunk.count)
                 guard totalBytes <= maxBytes else {
                     throw DownloadError.fileWriteFailed
@@ -344,6 +366,8 @@ final class DownloadManager: ObservableObject {
         }
 
         guard totalBytes > 0 else { throw DownloadError.fileWriteFailed }
+        let fileName = "\(video.id).\(ext)"
+        let destination = store.audioDirectory.appendingPathComponent(fileName)
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
@@ -369,6 +393,10 @@ final class DownloadManager: ObservableObject {
         request.allowsConstrainedNetworkAccess = !wifiOnly
         if let userAgent = source.userAgent, !userAgent.isEmpty {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        if let host = source.url.host?.lowercased(), host.hasSuffix("sndcdn.com") || host.hasSuffix("soundcloud.com") {
+            request.setValue("https://soundcloud.com", forHTTPHeaderField: "Origin")
+            request.setValue("https://soundcloud.com/", forHTTPHeaderField: "Referer")
         }
         let ext = DownloadPathSanitizer.sanitizedExtension(source.fileExtension)
         let task = downloadSession.downloadTask(with: request)
