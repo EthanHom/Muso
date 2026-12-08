@@ -188,6 +188,22 @@ final class ListeningHistoryStore: ObservableObject {
         savePlayEvents()
     }
 
+    func mergeImportedRecent(_ imported: [MusicVideo]) {
+        guard !imported.isEmpty else { return }
+        var seen = Set(recent.map(\.id))
+        var changed = false
+        for video in imported where seen.insert(video.id).inserted {
+            recent.append(video)
+            changed = true
+        }
+        if changed {
+            recent = Array(recent.prefix(50))
+            if let storageKey, let data = try? JSONEncoder().encode(recent) {
+                defaults.set(data, forKey: storageKey)
+            }
+        }
+    }
+
     func summary(for range: StatsTimeRange) -> ListeningStatsSummary {
         ListeningStatsSummary.compute(from: playEvents, range: range)
     }

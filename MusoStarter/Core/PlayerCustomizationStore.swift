@@ -23,6 +23,7 @@ enum PlayerActionItem: String, CaseIterable, Identifiable, Codable, Sendable {
     case like
     case playlist
     case download
+    case share
     case lyrics
     case equalizer
     case speed
@@ -37,6 +38,7 @@ enum PlayerActionItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .like: return "Like"
         case .playlist: return "Add to Playlist"
         case .download: return "Download"
+        case .share: return "Share Link"
         case .lyrics: return "Lyrics"
         case .equalizer: return "Equalizer & Sound"
         case .speed: return "Speed & Pitch"
@@ -51,6 +53,7 @@ enum PlayerActionItem: String, CaseIterable, Identifiable, Codable, Sendable {
         case .like: return "heart"
         case .playlist: return "text.badge.plus"
         case .download: return "arrow.down.circle"
+        case .share: return "square.and.arrow.up"
         case .lyrics: return "text.quote"
         case .equalizer: return "slider.vertical.3"
         case .speed: return "gauge.with.needle"

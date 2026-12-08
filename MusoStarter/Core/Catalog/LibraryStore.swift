@@ -61,6 +61,17 @@ final class LibraryStore: ObservableObject {
         defaults.set(Array(savedTrackIDs), forKey: savedKey)
     }
 
+    func mergeImportedSavedTrackIDs(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let before = savedTrackIDs.count
+        for id in ids where !id.isEmpty {
+            savedTrackIDs.insert(id)
+        }
+        if savedTrackIDs.count != before {
+            defaults.set(Array(savedTrackIDs), forKey: savedKey)
+        }
+    }
+
     func isSaved(_ track: MusicTrack) -> Bool { savedTrackIDs.contains(track.id) }
 
     func createPlaylist(_ name: String) -> UserPlaylist? {
@@ -70,6 +81,22 @@ final class LibraryStore: ObservableObject {
         playlists.insert(playlist, at: 0)
         savePlaylists()
         return playlist
+    }
+
+    @discardableResult
+    func renamePlaylist(_ playlistID: UUID, to newName: String) -> Bool {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let index = playlists.firstIndex(where: { $0.id == playlistID }) else {
+            return false
+        }
+        let conflict = playlists.contains {
+            $0.id != playlistID && $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        guard !conflict else { return false }
+        playlists[index].name = trimmed
+        savePlaylists()
+        return true
     }
 
     @discardableResult
@@ -224,6 +251,7 @@ final class LibraryStore: ObservableObject {
         if let data = try? JSONEncoder().encode(playlists) {
             defaults.set(data, forKey: playlistsKey)
             MusoAppShortcuts.updateAppShortcutParameters()
+            MusoPlaybackHub.shared.notifyStateChanged()
         }
     }
 }

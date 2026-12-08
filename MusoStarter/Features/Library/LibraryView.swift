@@ -16,6 +16,9 @@ struct LibraryView: View {
     var loadArtistProfile: (ArtistSummary) async throws -> ArtistProfile = { _ in throw MusicDiscoveryError.invalidResponse }
     var loadCollectionTracks: (MusicCollection) async throws -> [MusicVideo] = { _ in throw MusicDiscoveryError.invalidResponse }
     @State private var showsCreatePlaylist = false
+    @State private var renamingPlaylist: UserPlaylist?
+    @State private var renameDraft = ""
+    @State private var renameError: String?
 
     private var savedTracks: [MusicTrack] { tracks.filter { library.savedTrackIDs.contains($0.id) } }
 
@@ -169,6 +172,12 @@ struct LibraryView: View {
                             }
                         }
                         .contextMenu {
+                            Button("Rename playlist", systemImage: "pencil") {
+                                renameDraft = playlist.name
+                                renameError = nil
+                                renamingPlaylist = playlist
+                            }
+                            Divider()
                             PlaylistQueueActions(player: player, tracks: playlist.tracks)
                             if !playlist.tracks.isEmpty {
                                 Divider()
@@ -217,6 +226,34 @@ struct LibraryView: View {
                 CreatePlaylistView(library: library)
                     .presentationDetents([.medium])
                     .presentationDragIndicator(.visible)
+            }
+            .alert(
+                "Rename Playlist",
+                isPresented: Binding(
+                    get: { renamingPlaylist != nil },
+                    set: { if !$0 { renamingPlaylist = nil; renameError = nil } }
+                )
+            ) {
+                TextField("Playlist name", text: $renameDraft)
+                    .textInputAutocapitalization(.words)
+                Button("Cancel", role: .cancel) {
+                    renamingPlaylist = nil
+                    renameError = nil
+                }
+                Button("Save") {
+                    if let target = renamingPlaylist {
+                        if library.renamePlaylist(target.id, to: renameDraft) {
+                            renamingPlaylist = nil
+                            renameError = nil
+                        } else {
+                            renameError = "Enter a unique, non-empty playlist name."
+                        }
+                    }
+                }
+            } message: {
+                if let renameError {
+                    Text(renameError)
+                }
             }
         }
     }
@@ -331,6 +368,8 @@ struct UserPlaylistView: View {
     @ObservedObject var auth: GoogleAuthStore
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var statusBanner: String?
+    @State private var showsRenameAlert = false
+    @State private var renameDraft = ""
 
     private var playlist: UserPlaylist? { library.playlists.first { $0.id == playlistID } }
     private var duplicateCount: Int { library.duplicateCount(in: playlistID) }
@@ -352,7 +391,16 @@ struct UserPlaylistView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(playlist.name).font(.title3.bold()).lineLimit(2)
                                 Text("\(playlist.tracks.count) songs").font(.subheadline).foregroundStyle(.secondary)
-                                HStack(spacing: 12) {
+                                HStack(spacing: 10) {
+                                    Button {
+                                        renameDraft = playlist.name
+                                        showsRenameAlert = true
+                                    } label: {
+                                        Label("Rename", systemImage: "pencil")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.bordered)
+
                                     PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                                         Label("Cover", systemImage: "photo")
                                             .font(.caption.weight(.semibold))
@@ -476,6 +524,18 @@ struct UserPlaylistView: View {
         }
         .navigationTitle(playlist?.name ?? "Playlist")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("Rename Playlist", isPresented: $showsRenameAlert) {
+            TextField("Playlist name", text: $renameDraft)
+                .textInputAutocapitalization(.words)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                if library.renamePlaylist(playlistID, to: renameDraft) {
+                    statusBanner = "Renamed playlist."
+                } else {
+                    statusBanner = "Enter a unique, non-empty playlist name."
+                }
+            }
+        }
     }
 }
 

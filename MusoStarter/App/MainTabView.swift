@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import AppIntents
 
 struct MainTabView: View {
     enum Tab: Int, Hashable { case home, search, library }
@@ -207,6 +208,7 @@ struct MainTabView: View {
             YouTubeSyncService.shared.switchAccount(userID)
             FollowedArtistsStore.shared.switchAccount(userID)
             ContentFilterAndRecsStore.shared.switchAccount(userID)
+            MusoAppShortcuts.updateAppShortcutParameters()
             home.resetPersonalization()
             search.reset()
             await home.load(signedIn: userID != nil, recent: history.recent)

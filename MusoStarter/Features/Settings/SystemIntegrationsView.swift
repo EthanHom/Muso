@@ -9,14 +9,14 @@ struct SystemIntegrationsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Siri App Shortcuts", value: "Ready")
+                SiriTipView(intent: PlayLibraryPlaylistIntent())
                 ShortcutsLink()
                 Button("Refresh Siri Phrases") {
                     MusoAppShortcuts.updateAppShortcutParameters()
                     shortcutsRefreshed = true
                 }
                 if shortcutsRefreshed {
-                    Text("Siri voice phrases refreshed.")
+                    Text("Siri voice phrases refreshed for your current playlists.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -24,10 +24,12 @@ struct SystemIntegrationsView: View {
                     Text("Voice commands you can say:")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text("• \"Hey Siri, play playlist Workout in Muso\"")
+                    Text("• \"Hey Siri, play [Playlist Name] playlist in Muso\"")
+                    Text("• \"Hey Siri, play playlist [Playlist Name] in Muso\"")
+                    Text("• \"Hey Siri, start [Playlist Name] in Muso\"")
                     Text("• \"Hey Siri, play my liked songs in Muso\"")
-                    Text("• \"Hey Siri, play a song on Muso\"")
-                    Text("• \"Hey Siri, play my downloads on Muso\"")
+                    Text("• \"Hey Siri, play a song in Muso\"")
+                    Text("• \"Hey Siri, play my downloads in Muso\"")
                     Text("• \"Hey Siri, skip song in Muso\"")
                 }
                 .font(.footnote)
@@ -35,7 +37,7 @@ struct SystemIntegrationsView: View {
             } header: {
                 Text("Siri & Shortcuts")
             } footer: {
-                Text("Uses native iOS App Shortcuts so Siri works immediately without requiring a paid SiriKit entitlement. Enable Siri in Xcode Signing & Capabilities if you also want legacy SiriKit media requests.")
+                Text("Uses native iOS App Shortcuts so Siri works on any Apple ID without a paid SiriKit entitlement. Open the Shortcuts app (via the button above) once after installing to confirm Muso's shortcuts are indexed.")
             }
 
             Section {

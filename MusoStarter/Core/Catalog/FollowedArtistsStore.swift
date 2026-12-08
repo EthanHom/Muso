@@ -97,6 +97,23 @@ final class FollowedArtistsStore: ObservableObject {
         persist()
     }
 
+    @discardableResult
+    func mergeImportedArtists(_ imported: [FollowedArtist]) -> Int {
+        guard !imported.isEmpty else { return 0 }
+        var existingIDs = Set(artists.map(\.id))
+        var added = 0
+        for item in imported where !item.id.isEmpty && !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if existingIDs.insert(item.id).inserted {
+                artists.append(item)
+                added += 1
+            }
+        }
+        if added > 0 {
+            persist()
+        }
+        return added
+    }
+
     nonisolated static func followedForCurrentAccount(defaults: UserDefaults = .standard) -> [FollowedArtist] {
         let userID = defaults.string(forKey: activeAccountKey)
         let key = "muso.followedArtists.\(userID ?? "guest")"

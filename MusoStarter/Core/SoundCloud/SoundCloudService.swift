@@ -52,36 +52,75 @@ enum SoundCloudInput {
         "\(collectionIDPrefix)\(numericID)"
     }
 
-    /// Validates user-pasted SoundCloud track URLs strictly over HTTPS on official SoundCloud hosts.
-    nonisolated static func trackURL(from raw: String) -> URL? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("\n"), !trimmed.contains("\r") else { return nil }
-        let candidateString: String
-        if trimmed.lowercased().hasPrefix("https://") {
-            candidateString = trimmed
-        } else if trimmed.lowercased().hasPrefix("soundcloud.com/")
-                    || trimmed.lowercased().hasPrefix("www.soundcloud.com/")
-                    || trimmed.lowercased().hasPrefix("m.soundcloud.com/")
-                    || trimmed.lowercased().hasPrefix("on.soundcloud.com/") {
-            candidateString = "https://" + trimmed
-        } else {
-            return nil
-        }
+    nonisolated private static let allowedHosts: Set<String> = [
+        "soundcloud.com", "www.soundcloud.com", "m.soundcloud.com", "on.soundcloud.com"
+    ]
 
-        guard let components = URLComponents(string: candidateString),
-              components.scheme?.lowercased() == "https",
-              components.user == nil, components.password == nil,
-              let host = components.host?.lowercased(),
-              ["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com", "on.soundcloud.com"].contains(host) else {
-            return nil
+    /// Extracts and validates user-pasted SoundCloud track or short share URLs strictly over HTTPS on official SoundCloud hosts.
+    /// Also extracts embedded HTTPS SoundCloud links from multi-line text copied from the SoundCloud app Share sheet.
+    nonisolated static func trackURL(from raw: String) -> URL? {
+        extractURL(from: raw, allowSingleSegmentProfile: false)
+    }
+
+    /// Extracts any official HTTPS SoundCloud URL (track, short link, album/playlist `/sets/...`, or artist profile `soundcloud.com/<user>`).
+    nonisolated static func anySoundCloudURL(from raw: String) -> URL? {
+        extractURL(from: raw, allowSingleSegmentProfile: true)
+    }
+
+    nonisolated private static func extractURL(from raw: String, allowSingleSegmentProfile: Bool) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Split whitespace/newlines so share text like "Listen to X on #SoundCloud\nhttps://on.soundcloud.com/..." works.
+        let tokens = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        let candidates: [String] = tokens.count == 1 ? [trimmed] : tokens
+
+        for token in candidates {
+            let cleaned = token.trimmingCharacters(in: CharacterSet(charactersIn: "<>()[]\"'.,;"))
+            let lower = cleaned.lowercased()
+            let candidateString: String
+            if lower.hasPrefix("https://") {
+                candidateString = cleaned
+            } else if lower.hasPrefix("soundcloud.com/")
+                        || lower.hasPrefix("www.soundcloud.com/")
+                        || lower.hasPrefix("m.soundcloud.com/")
+                        || lower.hasPrefix("on.soundcloud.com/") {
+                candidateString = "https://" + cleaned
+            } else {
+                continue
+            }
+
+            guard let components = URLComponents(string: candidateString),
+                  components.scheme?.lowercased() == "https",
+                  components.user == nil, components.password == nil,
+                  let host = components.host?.lowercased(),
+                  allowedHosts.contains(host) else {
+                continue
+            }
+            let pathParts = components.path.split(separator: "/").filter { !$0.isEmpty }
+            if host == "on.soundcloud.com" || allowSingleSegmentProfile {
+                guard pathParts.count >= 1 else { continue }
+            } else {
+                guard pathParts.count >= 2 else { continue }
+            }
+            if let url = components.url {
+                return url
+            }
         }
-        let pathParts = components.path.split(separator: "/").filter { !$0.isEmpty }
-        if host == "on.soundcloud.com" {
-            guard pathParts.count >= 1 else { return nil }
-        } else {
-            guard pathParts.count >= 2 else { return nil }
+        return nil
+    }
+
+    /// Returns a canonical share URL synchronously when available (`https://youtu.be/<id>` for YouTube,
+    /// cached `https://soundcloud.com/...` permalink for SoundCloud, or `nil` for local files / uncached SoundCloud tracks).
+    nonisolated static func cachedShareURL(forTrackID id: String) -> URL? {
+        if id.hasPrefix("local_") { return nil }
+        if isSoundCloudID(id) {
+            return SoundCloudPermalinkStore.shared.url(forTrackID: id)
         }
-        return components.url
+        if YouTubeVideoInput.videoID(from: id) == id {
+            return URL(string: "https://youtu.be/\(id)")
+        }
+        return nil
     }
 
     /// Upgrades SoundCloud's default 100x100 `-large` artwork URL to 500x500 over HTTPS.
@@ -92,6 +131,52 @@ enum SoundCloudInput {
         guard let url = URL(string: upgraded), url.scheme?.lowercased() == "https" else { return nil }
         return url
     }
+}
+
+/// Thread-safe persistent cache mapping SoundCloud track IDs (`sc_<id>`) to their canonical `https://soundcloud.com/...` permalinks.
+final class SoundCloudPermalinkStore: @unchecked Sendable {
+    nonisolated static let shared = SoundCloudPermalinkStore()
+
+    nonisolated private let lock = NSLock()
+    nonisolated private let storageKey = "muso.soundcloud.permalinks.v1"
+    nonisolated private var map: [String: String]
+
+    nonisolated private init() {
+        self.map = UserDefaults.standard.dictionary(forKey: "muso.soundcloud.permalinks.v1") as? [String: String] ?? [:]
+    }
+
+    nonisolated func url(forTrackID id: String) -> URL? {
+        lock.lock()
+        let raw = map[id]
+        lock.unlock()
+        guard let raw, let url = URL(string: raw), url.scheme?.lowercased() == "https" else { return nil }
+        return url
+    }
+
+    nonisolated func store(_ url: URL, forTrackID id: String) {
+        guard url.scheme?.lowercased() == "https" else { return }
+        lock.lock()
+        let existing = map[id]
+        if existing == url.absoluteString {
+            lock.unlock()
+            return
+        }
+        if map.count >= 1_000, map[id] == nil {
+            for key in map.keys.prefix(200) {
+                map.removeValue(forKey: key)
+            }
+        }
+        map[id] = url.absoluteString
+        let snapshot = map
+        lock.unlock()
+        UserDefaults.standard.set(snapshot, forKey: storageKey)
+    }
+}
+
+enum SoundCloudResolvedResource: Sendable {
+    case track(MusicVideo)
+    case collection(MusicCollection)
+    case artist(ArtistSummary)
 }
 
 struct SoundCloudTranscoding: Equatable, Sendable {
@@ -294,6 +379,19 @@ enum SoundCloudParser {
         return url
     }
 
+    nonisolated static func extractPermalinkURL(from trackObject: [String: Any]) -> URL? {
+        guard let raw = (trackObject["permalink_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        let https = raw.hasPrefix("http://") ? "https://" + raw.dropFirst("http://".count) : raw
+        guard let url = URL(string: https),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              host == "soundcloud.com" || host == "www.soundcloud.com" || host == "m.soundcloud.com" else {
+            return nil
+        }
+        return url
+    }
+
     nonisolated static func extractCollectionSummary(from playlistObject: [String: Any]) -> MusicCollection? {
         guard let rawID = (playlistObject["id"] as? NSNumber)?.int64Value, rawID > 0 else { return nil }
         guard let title = (playlistObject["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -483,6 +581,9 @@ actor SoundCloudService {
                 trackAuthorization: SoundCloudParser.extractTrackAuthorization(from: item),
                 fetchedAt: now
             )
+            if let permalink = SoundCloudParser.extractPermalinkURL(from: item) {
+                SoundCloudPermalinkStore.shared.store(permalink, forTrackID: parsed.id)
+            }
             if seenIDs.insert(parsed.id).inserted {
                 output.append(TrackTuple(id: parsed.id, title: parsed.title, artist: parsed.artist, artworkURL: parsed.artworkURL))
             }
@@ -537,13 +638,64 @@ actor SoundCloudService {
         return videos
     }
 
-    func resolveTrack(from url: URL) async throws -> MusicVideo {
+    /// Expands `on.soundcloud.com` short links or mobile links to their canonical `https://soundcloud.com/...` URL.
+    private func expandShortURLIfNeeded(_ url: URL) async -> URL {
+        guard let host = url.host?.lowercased(), host == "on.soundcloud.com" || host == "m.soundcloud.com" else {
+            return url
+        }
+        func normalizeExpanded(_ candidate: URL?) -> URL? {
+            guard let candidate,
+                  candidate.scheme?.lowercased() == "https",
+                  let finalHost = candidate.host?.lowercased(),
+                  finalHost == "soundcloud.com" || finalHost == "www.soundcloud.com" || finalHost == "m.soundcloud.com" else {
+                return nil
+            }
+            if var comps = URLComponents(url: candidate, resolvingAgainstBaseURL: false) {
+                comps.query = nil
+                comps.fragment = nil
+                if comps.host?.lowercased() == "m.soundcloud.com" { comps.host = "soundcloud.com" }
+                if let clean = comps.url { return clean }
+            }
+            return candidate
+        }
+        var headReq = URLRequest(url: url)
+        headReq.httpMethod = "HEAD"
+        headReq.timeoutInterval = 12
+        headReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        if let (_, resp) = try? await session.data(for: headReq),
+           let expanded = normalizeExpanded(resp.url) {
+            return expanded
+        }
+        var getReq = URLRequest(url: url)
+        getReq.httpMethod = "GET"
+        getReq.timeoutInterval = 12
+        getReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        getReq.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        if let (_, resp) = try? await session.data(for: getReq),
+           let expanded = normalizeExpanded(resp.url) {
+            return expanded
+        }
+        return url
+    }
+
+    /// Resolves any SoundCloud URL (track, short share link, playlist/album set, or artist profile).
+    func resolveResource(from url: URL) async throws -> SoundCloudResolvedResource {
+        let canonicalURL = await expandShortURLIfNeeded(url)
         let data = try await apiRequest(
             path: "/resolve",
-            queryItems: [URLQueryItem(name: "url", value: url.absoluteString)]
+            queryItems: [URLQueryItem(name: "url", value: canonicalURL.absoluteString)]
         )
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let parsed = SoundCloudParser.extractTrackSummary(from: json) else {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw SoundCloudError.trackNotFound
+        }
+        let kind = (json["kind"] as? String)?.lowercased() ?? ""
+        if kind == "playlist", let collection = SoundCloudParser.extractCollectionSummary(from: json) {
+            return .collection(collection)
+        }
+        if kind == "user", let artist = SoundCloudParser.extractArtistSummary(from: json) {
+            return .artist(artist)
+        }
+        guard let parsed = SoundCloudParser.extractTrackSummary(from: json) else {
             throw SoundCloudError.trackNotFound
         }
         let transcodings = SoundCloudParser.parseTranscodings(from: json)
@@ -554,9 +706,43 @@ actor SoundCloudService {
                 fetchedAt: Date()
             )
         }
-        return await MainActor.run {
+        if let permalink = SoundCloudParser.extractPermalinkURL(from: json) {
+            SoundCloudPermalinkStore.shared.store(permalink, forTrackID: parsed.id)
+        }
+        let video = await MainActor.run {
             MusicVideo(id: parsed.id, title: parsed.title, channelTitle: parsed.artist, thumbnailURL: parsed.artworkURL)
         }
+        return .track(video)
+    }
+
+    func resolveTrack(from url: URL) async throws -> MusicVideo {
+        let resolved = try await resolveResource(from: url)
+        guard case .track(let video) = resolved else {
+            throw SoundCloudError.trackNotFound
+        }
+        return video
+    }
+
+    /// Resolves a shareable YouTube or SoundCloud web URL for any track (returns `nil` for local files).
+    func resolveShareURL(for video: MusicVideo) async -> URL? {
+        let trackID = await MainActor.run { video.id }
+        let title = await MainActor.run { video.title }
+        let artist = await MainActor.run { video.channelTitle }
+
+        if let cached = SoundCloudInput.cachedShareURL(forTrackID: trackID) {
+            return cached
+        }
+        guard let numericID = SoundCloudInput.numericTrackID(from: trackID) else { return nil }
+        if let data = try? await apiRequest(path: "/tracks/\(numericID)", queryItems: []),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let permalink = SoundCloudParser.extractPermalinkURL(from: json) {
+            SoundCloudPermalinkStore.shared.store(permalink, forTrackID: trackID)
+            return permalink
+        }
+        var comps = URLComponents(string: "https://soundcloud.com/search/sounds")
+        let q = [artist, title].filter { !$0.isEmpty }.joined(separator: " ")
+        comps?.queryItems = [URLQueryItem(name: "q", value: q)]
+        return comps?.url
     }
 
     func relatedTracks(for trackID: String, limit: Int = 20) async throws -> [MusicVideo] {

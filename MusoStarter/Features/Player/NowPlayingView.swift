@@ -405,6 +405,44 @@ struct NowPlayingView: View {
                     )
             }
 
+        case .share:
+            if !LocalAudioLibraryStore.shared.isLocalTrackID(entry.video.id) {
+                if let directURL = SoundCloudInput.cachedShareURL(forTrackID: entry.video.id) {
+                    ShareLink(item: directURL) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                            .font(.subheadline)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .musoGlass(
+                        enabled: appearance.liquidGlassEnabled,
+                        in: Capsule(),
+                        interactive: true,
+                        fallback: Color(.tertiarySystemFill)
+                    )
+                    .accessibilityLabel("Share song link")
+                } else {
+                    Button {
+                        MusoHaptics.trigger()
+                        TrackSharePresenter.share(entry.video)
+                    } label: {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                            .font(.subheadline)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .musoGlass(
+                        enabled: appearance.liquidGlassEnabled,
+                        in: Capsule(),
+                        interactive: true,
+                        fallback: Color(.tertiarySystemFill)
+                    )
+                    .accessibilityLabel("Share song link")
+                }
+            }
+
         case .lyrics:
             Button { MusoHaptics.trigger(); showsLyrics = true } label: {
                 Label("Lyrics", systemImage: "text.quote")

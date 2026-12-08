@@ -303,6 +303,41 @@ func testWave2To5Features() async {
     precondition(scAlbum?.id == "sc_pl_884422" && scAlbum?.kind == .album && scAlbum?.title == "Ascend")
     precondition(scAlbum?.thumbnailURL?.absoluteString == "https://i1.sndcdn.com/artworks-999-t500x500.jpg")
 
+    // SoundCloud share-text, profile/set URL extraction & YouTube/SoundCloud share URLs
+    let shareSnippet = "Listen to Fractures by ILLENIUM on #SoundCloud\nhttps://on.soundcloud.com/AbCdE123"
+    precondition(SoundCloudInput.trackURL(from: shareSnippet)?.absoluteString == "https://on.soundcloud.com/AbCdE123")
+    precondition(SoundCloudInput.anySoundCloudURL(from: "https://soundcloud.com/illenium")?.absoluteString == "https://soundcloud.com/illenium")
+    precondition(SoundCloudInput.anySoundCloudURL(from: "https://soundcloud.com/illenium/sets/ascend")?.path == "/illenium/sets/ascend")
+    precondition(SoundCloudInput.cachedShareURL(forTrackID: "dQw4w9WgXcQ")?.absoluteString == "https://youtu.be/dQw4w9WgXcQ")
+    precondition(SoundCloudInput.cachedShareURL(forTrackID: "local_abc") == nil)
+    if let scLink = SoundCloudParser.extractPermalinkURL(from: ["permalink_url": "https://soundcloud.com/illenium/fractures"]) {
+        SoundCloudPermalinkStore.shared.store(scLink, forTrackID: "sc_424242")
+        precondition(SoundCloudInput.cachedShareURL(forTrackID: "sc_424242") == scLink)
+    } else {
+        preconditionFailure("Expected valid SoundCloud permalink")
+    }
+
+    // Full Device-to-Device Backup v2 (likes, followed artists, recent, settings) + v1 backwards compatibility
+    let v2Backup = MusoLibraryBackup(
+        playlists: [BackupPlaylist(name: "Road Trip", tracks: [trackA])],
+        likedTracks: [trackA, scTrack],
+        followedArtists: [BackupFollowedArtist(id: "sc_user_777", name: "DJ Test")],
+        recentTracks: [trackB],
+        savedTrackIDs: ["sample_1"],
+        playEvents: [PlayEvent(video: trackA, playedAt: Date(), durationSeconds: 200)],
+        audioSettings: BackupAudioSettings(streamingQualityMode: "auto", downloadQuality: "high", eqEnabled: true)
+    )
+    let v2Data = try! PlaylistTransferService.encodeBackup(v2Backup)
+    let v2Decoded = try! PlaylistTransferService.decodeBackup(from: v2Data)
+    precondition(v2Decoded.version == 2)
+    precondition(v2Decoded.likedTracks.count == 2 && v2Decoded.followedArtists.first?.id == "sc_user_777")
+    precondition(v2Decoded.recentTracks.first?.id == trackB.id && v2Decoded.savedTrackIDs == ["sample_1"])
+    precondition(v2Decoded.audioSettings?.streamingQualityMode == "auto" && v2Decoded.audioSettings?.eqEnabled == true)
+
+    let v1JSON = #"{"version":1,"exportedAt":"2026-01-01T00:00:00Z","playlists":[],"playEvents":[],"blockedTrackIDs":[],"blockedArtists":[],"customLyrics":{}}"#
+    let v1Decoded = try! PlaylistTransferService.decodeBackup(from: Data(v1JSON.utf8))
+    precondition(v1Decoded.version == 1 && v1Decoded.likedTracks.isEmpty && v1Decoded.followedArtists.isEmpty)
+
     let scModel = SearchViewModel(
         service: StubYouTubeService(),
         searchService: nil,
@@ -319,5 +354,5 @@ func testWave2To5Features() async {
     scModel.filter = .songs
     precondition(scModel.filteredRankedResults.count == 1)
 
-    print("Passed: Wave 2–7 EQ/DSP, M3U/CSV/Backup, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/DRM/Pagination/Albums, YouTube Top Result Artists, and Streaming Quality Mode checks.")
+    print("Passed: Wave 2–7 EQ/DSP, M3U/CSV/Backup v2, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/DRM/Pagination/Albums/Links, Share URLs, YouTube Top Result Artists, and Streaming Quality Mode checks.")
 }

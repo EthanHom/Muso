@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import AppIntents
 
 /// Two-way YouTube Music library synchronization via the official YouTube Data API v3 over HTTPS.
 @MainActor
@@ -163,6 +164,25 @@ final class YouTubeSyncService: ObservableObject {
         }
     }
 
+    @discardableResult
+    func mergeImportedLikes(_ tracks: [MusicVideo]) -> Int {
+        guard !tracks.isEmpty else { return 0 }
+        var existingIDs = Set(likedTracks.map(\.id))
+        var added = 0
+        for track in tracks where !track.id.isEmpty {
+            likedVideoIDs.insert(track.id)
+            if existingIDs.insert(track.id).inserted {
+                likedTracks.append(track)
+                added += 1
+            }
+        }
+        if added > 0 {
+            persist()
+            MusoPlaybackHub.shared.notifyStateChanged()
+        }
+        return added
+    }
+
     private func restore() {
         let storedIDs = Set(defaults.stringArray(forKey: likedKey) ?? [])
         if let data = defaults.data(forKey: likedTracksKey),
@@ -180,6 +200,7 @@ final class YouTubeSyncService: ObservableObject {
         if let data = try? JSONEncoder().encode(likedTracks) {
             defaults.set(data, forKey: likedTracksKey)
         }
+        MusoAppShortcuts.updateAppShortcutParameters()
     }
 
     // MARK: - YouTube Data API v3 HTTPS Requests

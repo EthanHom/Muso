@@ -22,14 +22,6 @@
 	<string>Muso uses headphone motion sensors when you enable Spatial Audio head tracking.</string>
 	<key>NSSiriUsageDescription</key>
 	<string>Muso uses Siri so you can play songs, playlists, and offline downloads by voice.</string>
-	<key>INIntentsSupported</key>
-	<array>
-		<string>INPlayMediaIntent</string>
-	</array>
-	<key>NSUserActivityTypes</key>
-	<array>
-		<string>INPlayMediaIntent</string>
-	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

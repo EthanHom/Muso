@@ -17,6 +17,7 @@ final class MusoPlaybackHub {
     var searchTracks: ((String, String?) async -> [MusicVideo])?
     var loadArtistProfile: ((ArtistSummary) async throws -> ArtistProfile)?
     var onOpenPlayerRequested: (() -> Void)?
+    private var pendingLaunchAction: (@MainActor () -> Void)?
 
     private init() {}
 
@@ -39,6 +40,41 @@ final class MusoPlaybackHub {
         WatchConnectivityManager.shared.activate()
         WatchConnectivityManager.shared.publishSnapshot()
         CarPlaySceneDelegate.refreshIfConnected()
+        if let pending = pendingLaunchAction {
+            pendingLaunchAction = nil
+            pending()
+        }
+    }
+
+    /// Runs an intent/deep-link playback action immediately if the player is configured,
+    /// or queues it to execute as soon as cold-launch setup finishes.
+    func enqueueOrRun(_ action: @escaping @MainActor () -> Void) {
+        if player != nil {
+            action()
+        } else {
+            pendingLaunchAction = action
+        }
+    }
+
+    @discardableResult
+    func playPlaylist(identifier: String, fallbackName: String? = nil) -> Bool {
+        if identifier == YouTubeSyncService.likedPlaylistIdentifier {
+            return playLikedSongs()
+        }
+        if let uuid = UUID(uuidString: identifier), playPlaylist(id: uuid) {
+            return true
+        }
+        if let fallbackName, !fallbackName.isEmpty, let playlists = library?.playlists {
+            let cleaned = Self.cleanedPlaylistQuery(fallbackName)
+            if let matched = playlists.first(where: {
+                $0.name.localizedCaseInsensitiveCompare(cleaned) == .orderedSame
+            }) ?? playlists.first(where: {
+                !cleaned.isEmpty && $0.name.localizedCaseInsensitiveContains(cleaned)
+            }) {
+                return playPlaylist(id: matched.id)
+            }
+        }
+        return false
     }
 
     func notifyStateChanged() {

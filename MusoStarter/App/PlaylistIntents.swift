@@ -18,17 +18,17 @@ enum SiriMusicSource: String, AppEnum {
 }
 
 @available(iOS 16.0, *)
-struct LibraryPlaylistEntity: AppEntity, Identifiable, Hashable {
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Playlist")
-    static var defaultQuery = LibraryPlaylistQuery()
+struct LibraryPlaylistEntity: AppEntity, Identifiable, Hashable, Sendable {
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Playlist")
+    static let defaultQuery = LibraryPlaylistQuery()
     var id: String
     var name: String
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
 }
 
 @available(iOS 16.0, *)
-struct LibraryPlaylistQuery: EntityStringQuery {
-    private func allEntities() -> [LibraryPlaylistEntity] {
+struct LibraryPlaylistQuery: EntityStringQuery, EnumerableEntityQuery {
+    private func loadAllEntities() -> [LibraryPlaylistEntity] {
         var entities: [LibraryPlaylistEntity] = []
         let likedTracks = YouTubeSyncService.likedTracksForCurrentAccount()
         if !likedTracks.isEmpty {
@@ -40,20 +40,24 @@ struct LibraryPlaylistQuery: EntityStringQuery {
         return entities
     }
 
+    func allEntities() async throws -> [LibraryPlaylistEntity] {
+        loadAllEntities()
+    }
+
     func entities(for identifiers: [String]) async throws -> [LibraryPlaylistEntity] {
         let wanted = Set(identifiers)
-        return allEntities().filter { wanted.contains($0.id) }
+        return loadAllEntities().filter { wanted.contains($0.id) }
     }
 
     func suggestedEntities() async throws -> [LibraryPlaylistEntity] {
-        allEntities()
+        loadAllEntities()
     }
 
     func entities(matching string: String) async throws -> [LibraryPlaylistEntity] {
         let cleaned = MusoPlaybackHub.cleanedPlaylistQuery(string)
         let query = cleaned.isEmpty ? string.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
-        guard !query.isEmpty else { return allEntities() }
-        let all = allEntities()
+        let all = loadAllEntities()
+        guard !query.isEmpty else { return all }
         let exact = all.filter { $0.name.localizedCaseInsensitiveCompare(query) == .orderedSame }
         if !exact.isEmpty { return exact }
         return all.filter {
@@ -64,40 +68,44 @@ struct LibraryPlaylistQuery: EntityStringQuery {
 
 @available(iOS 16.0, *)
 struct PlayLibraryPlaylistIntent: AppIntent {
-    static var title: LocalizedStringResource = "Play Playlist"
-    static var description = IntentDescription("Start playing a playlist or Liked Songs from your Muso library.")
-    static var openAppWhenRun = true
+    static let title: LocalizedStringResource = "Play Playlist"
+    static let description = IntentDescription("Start playing a playlist or Liked Songs from your Muso library.")
+    static let openAppWhenRun = true
 
     @Parameter(title: "Playlist", requestValueDialog: IntentDialog("Which playlist should Muso play?"))
     var playlist: LibraryPlaylistEntity
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        if playlist.id == YouTubeSyncService.likedPlaylistIdentifier {
-            let url = URL(string: "muso://liked")!
-            return .result(opensIntent: OpenURLIntent(url))
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let targetID = playlist.id
+        let targetName = playlist.name
+        MusoPlaybackHub.shared.enqueueOrRun {
+            _ = MusoPlaybackHub.shared.playPlaylist(identifier: targetID, fallbackName: targetName)
         }
-        let url = URL(string: "muso://playlist/\(playlist.id)")!
-        return .result(opensIntent: OpenURLIntent(url))
+        return .result(dialog: "Playing \(targetName) in Muso.")
     }
 }
 
 @available(iOS 16.0, *)
 struct PlayLikedSongsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Play Liked Songs"
-    static var description = IntentDescription("Start playing your Liked Songs playlist in Muso.")
-    static var openAppWhenRun = true
+    static let title: LocalizedStringResource = "Play Liked Songs"
+    static let description = IntentDescription("Start playing your Liked Songs playlist in Muso.")
+    static let openAppWhenRun = true
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        let url = URL(string: "muso://liked")!
-        return .result(opensIntent: OpenURLIntent(url))
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        MusoPlaybackHub.shared.enqueueOrRun {
+            _ = MusoPlaybackHub.shared.playLikedSongs()
+        }
+        return .result(dialog: "Playing your Liked Songs in Muso.")
     }
 }
 
 @available(iOS 16.0, *)
 struct PlaySongInMusoIntent: AppIntent {
-    static var title: LocalizedStringResource = "Play a Song in Muso"
-    static var description = IntentDescription("Search YouTube Music or SoundCloud and play a song or artist in Muso.")
-    static var openAppWhenRun = true
+    static let title: LocalizedStringResource = "Play a Song in Muso"
+    static let description = IntentDescription("Search YouTube Music or SoundCloud and play a song or artist in Muso.")
+    static let openAppWhenRun = true
 
     @Parameter(title: "Song or Artist", requestValueDialog: IntentDialog("What song or artist should Muso play?"))
     var query: String
@@ -105,36 +113,39 @@ struct PlaySongInMusoIntent: AppIntent {
     @Parameter(title: "Source", default: .all)
     var source: SiriMusicSource
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        var components = URLComponents()
-        components.scheme = "muso"
-        components.host = "play"
-        components.queryItems = [
-            URLQueryItem(name: "q", value: query),
-            URLQueryItem(name: "source", value: source.rawValue)
-        ]
-        let url = components.url ?? URL(string: "muso://play")!
-        return .result(opensIntent: OpenURLIntent(url))
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let searchText = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preferredSource = source.rawValue
+        MusoPlaybackHub.shared.enqueueOrRun {
+            Task { @MainActor in
+                _ = await MusoPlaybackHub.shared.playQuery(searchText, source: preferredSource)
+            }
+        }
+        return .result(dialog: "Playing \(searchText) in Muso.")
     }
 }
 
 @available(iOS 16.0, *)
 struct PlayDownloadsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Play Offline Downloads"
-    static var description = IntentDescription("Shuffle and play your downloaded songs and local audio files in Muso.")
-    static var openAppWhenRun = true
+    static let title: LocalizedStringResource = "Play Offline Downloads"
+    static let description = IntentDescription("Shuffle and play your downloaded songs and local audio files in Muso.")
+    static let openAppWhenRun = true
 
-    func perform() async throws -> some IntentResult & OpensIntent {
-        let url = URL(string: "muso://downloads")!
-        return .result(opensIntent: OpenURLIntent(url))
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        MusoPlaybackHub.shared.enqueueOrRun {
+            _ = MusoPlaybackHub.shared.playDownloads(shuffled: true)
+        }
+        return .result(dialog: "Shuffling your downloads in Muso.")
     }
 }
 
 @available(iOS 16.0, *)
 struct TogglePlaybackIntent: AppIntent {
-    static var title: LocalizedStringResource = "Play or Pause Muso"
-    static var description = IntentDescription("Toggle playback in Muso.")
-    static var openAppWhenRun = false
+    static let title: LocalizedStringResource = "Play or Pause Muso"
+    static let description = IntentDescription("Toggle playback in Muso.")
+    static let openAppWhenRun = false
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -145,9 +156,9 @@ struct TogglePlaybackIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct NextTrackIntent: AppIntent {
-    static var title: LocalizedStringResource = "Skip to Next Song"
-    static var description = IntentDescription("Skip to the next track in Muso.")
-    static var openAppWhenRun = false
+    static let title: LocalizedStringResource = "Skip to Next Song"
+    static let description = IntentDescription("Skip to the next track in Muso.")
+    static let openAppWhenRun = false
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -158,9 +169,9 @@ struct NextTrackIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct PreviousTrackIntent: AppIntent {
-    static var title: LocalizedStringResource = "Previous Song"
-    static var description = IntentDescription("Return to the previous track in Muso.")
-    static var openAppWhenRun = false
+    static let title: LocalizedStringResource = "Previous Song"
+    static let description = IntentDescription("Return to the previous track in Muso.")
+    static let openAppWhenRun = false
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -171,9 +182,9 @@ struct PreviousTrackIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct ToggleShuffleIntent: AppIntent {
-    static var title: LocalizedStringResource = "Toggle Shuffle in Muso"
-    static var description = IntentDescription("Turn shuffle on or off for the current queue in Muso.")
-    static var openAppWhenRun = false
+    static let title: LocalizedStringResource = "Toggle Shuffle in Muso"
+    static let description = IntentDescription("Turn shuffle on or off for the current queue in Muso.")
+    static let openAppWhenRun = false
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -184,14 +195,17 @@ struct ToggleShuffleIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct MusoAppShortcuts: AppShortcutsProvider {
+    static let shortcutTileColor: ShortcutTileColor = .coral
+
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: PlayLibraryPlaylistIntent(),
             phrases: [
-                "Play playlist \(\.$playlist) in \(.applicationName)",
-                "Play playlist \(\.$playlist) on \(.applicationName)",
                 "Play \(\.$playlist) playlist in \(.applicationName)",
-                "Play \(\.$playlist) on \(.applicationName)"
+                "Play playlist \(\.$playlist) in \(.applicationName)",
+                "Play \(\.$playlist) in \(.applicationName)",
+                "Play \(\.$playlist) playlist on \(.applicationName)",
+                "Start \(\.$playlist) in \(.applicationName)"
             ],
             shortTitle: "Play Playlist",
             systemImageName: "music.note.list"
@@ -200,7 +214,7 @@ struct MusoAppShortcuts: AppShortcutsProvider {
             intent: PlayLikedSongsIntent(),
             phrases: [
                 "Play my liked songs in \(.applicationName)",
-                "Play liked songs on \(.applicationName)"
+                "Play liked songs in \(.applicationName)"
             ],
             shortTitle: "Play Liked Songs",
             systemImageName: "heart.fill"
@@ -208,9 +222,9 @@ struct MusoAppShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: PlaySongInMusoIntent(),
             phrases: [
-                "Play a song on \(.applicationName)",
-                "Play music on \(.applicationName)",
-                "Play from \(\.$source) on \(.applicationName)"
+                "Play a song in \(.applicationName)",
+                "Search and play in \(.applicationName)",
+                "Play from \(\.$source) in \(.applicationName)"
             ],
             shortTitle: "Play a Song",
             systemImageName: "play.circle.fill"
@@ -218,7 +232,7 @@ struct MusoAppShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: PlayDownloadsIntent(),
             phrases: [
-                "Play my downloads on \(.applicationName)",
+                "Play my downloads in \(.applicationName)",
                 "Play offline music in \(.applicationName)"
             ],
             shortTitle: "Play Downloads",

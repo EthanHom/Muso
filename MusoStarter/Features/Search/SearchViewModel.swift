@@ -194,7 +194,41 @@ final class SearchViewModel: ObservableObject {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let request = generation
-        if !loadMore, (YouTubeVideoInput.videoID(from: text) != nil || SoundCloudInput.trackURL(from: text) != nil) {
+        if !loadMore, let scURL = SoundCloudInput.anySoundCloudURL(from: text) {
+            collections = []
+            artists = []
+            results = []
+            cachedRankedResults = []
+            video = nil
+            nextPageToken = nil
+            searchedQuery = text
+            isLoading = true
+            errorMessage = nil
+            defer { isLoading = false }
+            do {
+                let resolved = try await SoundCloudService.shared.resolveResource(from: scURL)
+                try Task.checkCancellation()
+                guard request == generation else { return }
+                switch resolved {
+                case .track(let track):
+                    video = track
+                    results = [track]
+                case .collection(let collection):
+                    collections = [collection]
+                case .artist(let artist):
+                    artists = [artist]
+                }
+                recomputeRankedResults()
+                hasSearched = true
+            } catch is CancellationError {
+            } catch {
+                if request == generation {
+                    errorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        if !loadMore, YouTubeVideoInput.videoID(from: text) != nil {
             collections = []
             artists = []
             results = []

@@ -2,7 +2,7 @@ import Foundation
 
 /// Accepts only a single YouTube video, never arbitrary hosts or playlist IDs.
 enum YouTubeVideoInput {
-    static func videoID(from input: String) -> String? {
+    nonisolated static func videoID(from input: String) -> String? {
         let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if validID(input) { return input }
         let candidate = input.contains("://") ? input : "https://" + input
@@ -26,7 +26,7 @@ enum YouTubeVideoInput {
         return id
     }
 
-    private static func validID(_ value: String) -> Bool {
+    nonisolated private static func validID(_ value: String) -> Bool {
         value.utf8.count == 11 && value.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
     }
 }
