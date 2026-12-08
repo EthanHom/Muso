@@ -1,6 +1,7 @@
 # Muso
 
 ### *Disclaimer: For Personal Use Only*
+### *Project was created for learning purposes only*
 
 Muso is a native iOS SwiftUI music player built for **iOS 26+** (`IPHONEOS_DEPLOYMENT_TARGET = 26.2`, Xcode 26.2) that unifies **YouTube Music**, **SoundCloud**, and **Local Device Audio Files** inside one native Apple-framework experience — complete with offline downloads (YouTube M4A + SoundCloud progressive & native HLS), Auto Adaptive Streaming, Spotify-style **Liked Songs** playlist, **Artist & Channel Search + Following**, real-time 10-band EQ & spatial DSP, multi-provider synced & romanized lyrics, on-device stats/Recap, Siri playlist voice control, Apple Watch companion sync, Apple CarPlay Audio, and **AltStore Classic / SideStore + Custom Source** support alongside direct Xcode deployment.
 
