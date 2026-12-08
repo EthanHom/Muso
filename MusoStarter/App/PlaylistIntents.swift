@@ -195,7 +195,7 @@ struct ToggleShuffleIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct MusoAppShortcuts: AppShortcutsProvider {
-    static let shortcutTileColor: ShortcutTileColor = .coral
+    static let shortcutTileColor: ShortcutTileColor = .red
 
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
