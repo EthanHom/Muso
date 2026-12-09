@@ -1,5 +1,16 @@
 import Foundation
 
+private final class StatsDiscoveryStub: YouTubeDiscovering {
+    let recs: [MusicVideo]
+    init(recs: [MusicVideo]) { self.recs = recs }
+    func trending() async throws -> [MusicVideo] { [] }
+    func likedMusic() async throws -> [MusicVideo] { [] }
+    func recommendations(seeds: [MusicVideo], excluding: Set<String>) async throws -> [MusicVideo] { recs }
+    func statsBasedRecommendations(seeds: [MusicVideo], excluding: Set<String>) async throws -> [MusicVideo] {
+        recs.filter { !excluding.contains($0.id) }
+    }
+}
+
 @MainActor
 func testWave2To5Features() async {
     let suiteName = "muso.tests.wave2to5.\(UUID().uuidString)"
@@ -380,6 +391,36 @@ func testWave2To5Features() async {
     let relaunchedOffQueue = PlaybackQueueStore(defaults: shuffleDefaults)
     precondition(relaunchedOffQueue.isShuffled == false)
 
+    // Stats & Recap-driven Home recommendations (guest & signed-in, YouTube + SoundCloud seeds, top-artist boost)
+    let statsHist = ListeningHistoryStore(defaults: defaults)
+    statsHist.switchAccount("test_stats_" + UUID().uuidString)
+    defer { statsHist.clear() }
+    let ytFav = MusicVideo(id: "ytfavseed01", title: "Nightfall", channelTitle: "ILLENIUM", thumbnailURL: nil)
+    let scFav = MusicVideo(id: "sc_991122", title: "Midnight Mix", channelTitle: "Seven Lions", thumbnailURL: nil)
+    let localSkip = MusicVideo(id: "local_abc123", title: "Local Demo", channelTitle: "Local", thumbnailURL: nil)
+    statsHist.record(ytFav, durationSeconds: 210)
+    statsHist.record(ytFav, durationSeconds: 210)
+    statsHist.record(scFav, durationSeconds: 240)
+    statsHist.record(localSkip, durationSeconds: 180)
+    let seedBundle = statsHist.recommendationSeeds()
+    precondition(seedBundle.topSongs.map(\.id) == ["ytfavseed01", "sc_991122"])
+    precondition(!seedBundle.topSongs.contains(where: { $0.id == "local_abc123" }))
+    precondition(seedBundle.topArtists.first == "ILLENIUM")
+
+    let ytRec = MusicVideo(id: "ytrec000001", title: "Starlight", channelTitle: "Gryffin", thumbnailURL: nil)
+    let ytTopArtistRec = MusicVideo(id: "ytrec000002", title: "Fractures", channelTitle: "ILLENIUM", thumbnailURL: nil)
+    let scRec = MusicVideo(id: "sc_882211", title: "Rush Over Me", channelTitle: "Seven Lions", thumbnailURL: nil)
+    let statsHome = HomeViewModel(discovery: StatsDiscoveryStub(recs: [ytRec, scRec, ytTopArtistRec]))
+    await statsHome.load(
+        signedIn: false,
+        recent: seedBundle.recentSongs,
+        statsSeeds: seedBundle.topSongs,
+        topArtists: seedBundle.topArtists
+    )
+    precondition(statsHome.isStatsPersonalized == true)
+    precondition(statsHome.recommendations.count == 3)
+    precondition(statsHome.recommendations.first?.id == ytTopArtistRec.id)
+
     let scModel = SearchViewModel(
         service: StubYouTubeService(),
         searchService: nil,
@@ -396,5 +437,5 @@ func testWave2To5Features() async {
     scModel.filter = .songs
     precondition(scModel.filteredRankedResults.count == 1)
 
-    print("Passed: Wave 2–7 EQ/DSP, M3U/CSV/Backup v2, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/DRM/Pagination/Albums/Links, Share URLs, YouTube Top Result Artists, Streaming Quality Mode, HD Covers, and Persistent Shuffle checks.")
+    print("Passed: Wave 2–7 EQ/DSP, M3U/CSV/Backup v2, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/DRM/Pagination/Albums/Links, Share URLs, YouTube Top Result Artists, Streaming Quality Mode, HD Covers, Persistent Shuffle, and Stats/Recap Home Recommendations checks.")
 }

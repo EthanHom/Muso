@@ -14,19 +14,33 @@ struct HomeView: View {
     @State private var showsAccount = false
     @State private var showsCreatePlaylist = false
 
-    private func computeShelves() -> (topPicks: [MusicVideo], discoverNew: [MusicVideo], stationSeeds: [MusicVideo]) {
+    private func computeShelves() -> (
+        topPicks: [MusicVideo],
+        onRepeat: [RankedSongStat],
+        discoverNew: [MusicVideo],
+        recentTracks: [MusicVideo],
+        stationSeeds: [MusicVideo]
+    ) {
         let likedIDs = Set(viewModel.liked.map(\.id)).union(YouTubeSyncService.shared.likedVideoIDs)
-        let recentIDs = Set(history.recent.map(\.id))
+        let recentTracks = history.recent.isEmpty ? history.recentTracksFromPlayLog : history.recent
+        let recentIDs = Set(recentTracks.map(\.id))
+
+        let thirtyDayStats = history.summary(for: .thirtyDays)
+        let recapStats = thirtyDayStats.topSongs.isEmpty ? history.summary(for: .allTime) : thirtyDayStats
+        let onRepeat = Array(recapStats.topSongs.filter { !recs.isBlocked($0.video) }.prefix(12))
+        let recapTracks = onRepeat.map(\.video)
+        let recapIDs = Set(recapTracks.map(\.id))
+
         let rawTop = viewModel.recommendations.isEmpty ? viewModel.trending : viewModel.recommendations
-        let topPicks = recs.filterByMood(rawTop, mood: recs.selectedMood, likedIDs: likedIDs, recentIDs: recentIDs)
+        let topPicks = recs.filterByMood(rawTop, mood: recs.selectedMood, likedIDs: likedIDs, recentIDs: recentIDs.union(recapIDs))
         let pool = viewModel.recommendations + viewModel.trending
-        let discoverNew = Array(recs.discoverShelf(from: pool, recentIDs: recentIDs, likedIDs: likedIDs).prefix(12))
+        let discoverNew = Array(recs.discoverShelf(from: pool, recentIDs: recentIDs.union(recapIDs), likedIDs: likedIDs).prefix(12))
         var seenArtists = Set<String>()
-        let stationPool = recs.filterBlocked(history.recent + viewModel.liked + topPicks)
+        let stationPool = recs.filterBlocked(recapTracks + recentTracks + viewModel.liked + topPicks)
         let stationSeeds = Array(stationPool.filter {
             seenArtists.insert($0.channelTitle.lowercased()).inserted
         }.prefix(12))
-        return (topPicks, discoverNew, stationSeeds)
+        return (topPicks, onRepeat, discoverNew, recentTracks, stationSeeds)
     }
 
     var body: some View {
@@ -36,10 +50,13 @@ struct HomeView: View {
                 LazyVStack(alignment: .leading, spacing: 28) {
                     moodAndFamiliarityBar
                     topPicksShelf(shelves.topPicks)
+                    if !shelves.onRepeat.isEmpty {
+                        onRepeatShelf(shelves.onRepeat)
+                    }
                     if !shelves.discoverNew.isEmpty {
                         discoverSomethingNewShelf(shelves.discoverNew)
                     }
-                    recentShelf
+                    recentShelf(shelves.recentTracks)
                     playlistShelf
                     stationShelf(shelves.stationSeeds)
                     if let error = viewModel.errorMessage ?? viewModel.personalError {
@@ -62,6 +79,13 @@ struct HomeView: View {
                 }
             }
             .refreshable { await refresh() }
+            .task(id: history.playEvents.count) {
+                let seeds = history.recommendationSeeds()
+                let sig = Array((seeds.topSongs + seeds.recentSongs).prefix(4).map(\.id))
+                if !sig.isEmpty && sig != viewModel.lastStatsSeedSignature && !viewModel.isLoading {
+                    await refresh()
+                }
+            }
             .sheet(item: $playlistTrack) { track in
                 TrackPlaylistPicker(library: library, track: track)
             }
@@ -129,8 +153,12 @@ struct HomeView: View {
     }
 
     private func topPicksShelf(_ topPicks: [MusicVideo]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            heading("Top picks", subtitle: viewModel.recommendations.isEmpty ? "Discover your next favorite" : "Chosen for your listening")
+        let subtitle: String = {
+            if viewModel.isStatsPersonalized { return "Based on your stats & listening recap" }
+            return viewModel.recommendations.isEmpty ? "Discover your next favorite" : "Chosen for your listening"
+        }()
+        return VStack(alignment: .leading, spacing: 14) {
+            heading("Top picks", subtitle: subtitle)
             if topPicks.isEmpty {
                 if viewModel.isLoading {
                     ProgressView("Finding your music…").padding(.horizontal, 20)
@@ -170,9 +198,38 @@ struct HomeView: View {
         }
     }
 
+    private func onRepeatShelf(_ topStats: [RankedSongStat]) -> some View {
+        let tracks = topStats.map(\.video)
+        return VStack(alignment: .leading, spacing: 14) {
+            heading("On repeat", subtitle: "Your most-played songs from Stats & Recap")
+            carousel {
+                ForEach(Array(topStats.enumerated()), id: \.element.id) { index, stat in
+                    Button { player.playVideos(tracks, startAt: index) } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            MusicArtwork(
+                                url: stat.video.thumbnailURL,
+                                localURL: downloads.localArtworkURL(for: stat.video.id)
+                                    ?? LocalAudioLibraryStore.shared.artworkURL(for: stat.video.id),
+                                maxPixelSize: 480
+                            )
+                            .frame(width: 158, height: 158)
+                            Text(stat.video.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                            Text("\(stat.playCount) play\(stat.playCount == 1 ? "" : "s")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }.frame(width: 158, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { queueActions(stat.video) }
+                }
+            }
+        }
+    }
+
     private func discoverSomethingNewShelf(_ discoverNewTracks: [MusicVideo]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            heading("Discover something new", subtitle: "On-device picks tuned to your skips & completions")
+            heading("Discover something new", subtitle: "Fresh tracks inspired by your Stats & Recap")
             carousel {
                 ForEach(Array(discoverNewTracks.enumerated()), id: \.element.id) { index, video in
                     Button { player.playVideos(discoverNewTracks, startAt: index) } label: {
@@ -190,17 +247,22 @@ struct HomeView: View {
         }
     }
 
-    private var recentShelf: some View {
+    private func recentShelf(_ recentTracks: [MusicVideo]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             heading("Recently played", subtitle: "Pick up where you left off")
-            if history.recent.isEmpty {
-                emptyShelf(auth.isSignedIn ? "Play a song to start your listening history." : "Sign in to keep your recently played music here.")
+            if recentTracks.isEmpty {
+                emptyShelf("Play a song to start your listening history.")
             } else {
                 carousel {
-                    ForEach(Array(history.recent.prefix(50).enumerated()), id: \.element.id) { index, video in
-                        Button { player.playVideos(history.recent, startAt: index) } label: {
+                    ForEach(Array(recentTracks.prefix(50).enumerated()), id: \.element.id) { index, video in
+                        Button { player.playVideos(recentTracks, startAt: index) } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 480).frame(width: 158, height: 158)
+                                MusicArtwork(
+                                    url: video.thumbnailURL,
+                                    localURL: downloads.localArtworkURL(for: video.id)
+                                        ?? LocalAudioLibraryStore.shared.artworkURL(for: video.id),
+                                    maxPixelSize: 480
+                                ).frame(width: 158, height: 158)
                                 Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2)
                                 ArtistName(video: video).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }.frame(width: 158, alignment: .leading)
@@ -319,5 +381,14 @@ struct HomeView: View {
         }
     }
 
-    private func refresh() async { await viewModel.load(signedIn: auth.isSignedIn, recent: history.recent) }
+    private func refresh() async {
+        let recapSeeds = history.recommendationSeeds()
+        await viewModel.load(
+            signedIn: auth.isSignedIn,
+            recent: recapSeeds.recentSongs,
+            statsSeeds: recapSeeds.topSongs,
+            likedSeeds: YouTubeSyncService.shared.likedTracks,
+            topArtists: recapSeeds.topArtists
+        )
+    }
 }

@@ -24,7 +24,12 @@ struct MainTabView: View {
         let youtubeService = YouTubeService(accessTokenProvider: accessTokenProvider)
         DownloadManager.shared.configureResolver(youtubeService)
         let provider = SDKMusicProvider(accessToken: accessTokenProvider)
-        let discovery = YouTubeDiscoveryService(provider: provider)
+        let discovery = YouTubeDiscoveryService(
+            provider: provider,
+            soundCloudRelated: { trackID in
+                try await SoundCloudService.shared.relatedTracks(for: trackID)
+            }
+        )
         let player = AVPlayerService(resolver: youtubeService)
         player.onPlayed = { [weak player] video in
             let dur = player?.duration ?? 0
@@ -211,7 +216,14 @@ struct MainTabView: View {
             MusoAppShortcuts.updateAppShortcutParameters()
             home.resetPersonalization()
             search.reset()
-            await home.load(signedIn: userID != nil, recent: history.recent)
+            let recapSeeds = history.recommendationSeeds()
+            await home.load(
+                signedIn: userID != nil,
+                recent: recapSeeds.recentSongs,
+                statsSeeds: recapSeeds.topSongs,
+                likedSeeds: YouTubeSyncService.shared.likedTracks,
+                topArtists: recapSeeds.topArtists
+            )
             MusoPlaybackHub.shared.notifyStateChanged()
             if !home.liked.isEmpty {
                 YouTubeSyncService.shared.seedLikedVideos(home.liked)
