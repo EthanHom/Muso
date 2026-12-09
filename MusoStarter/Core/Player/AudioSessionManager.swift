@@ -7,7 +7,8 @@ enum AudioSessionManager {
         let shouldMix = mixWithOthers ?? AudioPreferencesStore.shared.mixWithOtherAudio
         do {
             let session = AVAudioSession.sharedInstance()
-            var options: AVAudioSession.CategoryOptions = [.allowAirPlay]
+            // .playback supports AirPlay and Bluetooth A2DP automatically; .allowAirPlay is only valid for .playAndRecord and causes OSStatus -50 here.
+            var options: AVAudioSession.CategoryOptions = []
             if shouldMix {
                 options.insert(.mixWithOthers)
             }
