@@ -538,28 +538,33 @@ final class DownloadManager: ObservableObject {
     }
 
     private func cacheArtwork(from url: URL, for videoID: String) async {
-        guard DownloadPathSanitizer.validateHTTPS(url) else { return }
-        do {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 15
-            let (data, response) = try await artworkSession.data(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  !data.isEmpty, data.count <= 5_000_000 else { return }
-            guard let artworkFileName = store.saveArtworkData(data, for: videoID),
-                  let index = tracks.firstIndex(where: { $0.id == videoID }) else { return }
-            let existing = tracks[index]
-            tracks[index] = DownloadedTrack(
-                video: existing.video,
-                audioFileName: existing.audioFileName,
-                artworkFileName: artworkFileName,
-                fileSizeBytes: existing.fileSizeBytes,
-                downloadedAt: existing.downloadedAt,
-                audioInfo: existing.audioInfo
-            )
-            store.saveTracks(tracks)
-        } catch {
-            // Artwork cache is optional; audio download remains valid offline.
+        let upgraded = ArtworkURLUpgrader.highResolutionURL(for: url) ?? url
+        let candidates = ArtworkURLUpgrader.ytimgFallbackCandidates(for: upgraded)
+        for candidate in candidates {
+            guard DownloadPathSanitizer.validateHTTPS(candidate) else { continue }
+            do {
+                var request = URLRequest(url: candidate)
+                request.timeoutInterval = 15
+                let (data, response) = try await artworkSession.data(for: request)
+                guard let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      !data.isEmpty, data.count <= 8_000_000 else { continue }
+                guard let artworkFileName = store.saveArtworkData(data, for: videoID),
+                      let index = tracks.firstIndex(where: { $0.id == videoID }) else { return }
+                let existing = tracks[index]
+                tracks[index] = DownloadedTrack(
+                    video: existing.video,
+                    audioFileName: existing.audioFileName,
+                    artworkFileName: artworkFileName,
+                    fileSizeBytes: existing.fileSizeBytes,
+                    downloadedAt: existing.downloadedAt,
+                    audioInfo: existing.audioInfo
+                )
+                store.saveTracks(tracks)
+                return
+            } catch {
+                // Try next lower-resolution candidate if HD variant fails.
+            }
         }
     }
 

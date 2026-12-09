@@ -265,7 +265,7 @@ struct LibraryTransferView: View {
         )
         let backup = MusoLibraryBackup(
             playlists: library.playlists.map {
-                BackupPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt)
+                BackupPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt, autoDownload: $0.autoDownload)
             },
             likedTracks: syncService.likedTracks,
             followedArtists: FollowedArtistsStore.shared.artists.map {
@@ -301,7 +301,7 @@ struct LibraryTransferView: View {
             return
         }
         let converted = backup.playlists.map {
-            UserPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt)
+            UserPlaylist(id: $0.id, name: $0.name, tracks: $0.tracks, createdAt: $0.createdAt, autoDownload: $0.autoDownload)
         }
         let addedPlaylists = library.mergeBackupPlaylists(converted)
         library.mergeImportedSavedTrackIDs(backup.savedTrackIDs)

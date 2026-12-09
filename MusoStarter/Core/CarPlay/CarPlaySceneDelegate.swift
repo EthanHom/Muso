@@ -200,9 +200,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             )
             shuffleAll.handler = { [weak self] _, completion in
                 Task { @MainActor in
-                    var shuffled = tracks
-                    shuffled.shuffle()
-                    MusoPlaybackHub.shared.player?.playVideos(shuffled, startAt: 0)
+                    MusoPlaybackHub.shared.player?.playVideosShuffled(tracks)
                     self?.pushNowPlaying()
                 }
                 completion()

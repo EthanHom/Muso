@@ -85,6 +85,7 @@ final class PlaybackQueueStore: ObservableObject {
     var radioExclusions: [MusicVideo] { radioHistory + entries.map(\.video) }
     private let defaults: UserDefaults
     private var key = "muso.queue.guest"
+    private static let shufflePreferenceKey = "muso.playback.shuffleEnabled"
 
     var current: QueueEntry? { entries.indices.contains(index) ? entries[index] : nil }
     var hasNext: Bool { index + 1 < entries.count }
@@ -111,22 +112,73 @@ final class PlaybackQueueStore: ObservableObject {
         restore()
     }
 
-    func replace(_ entries: [QueueEntry], startAt: Int, preserveOrder: Bool = false) {
+    func replace(
+        _ entries: [QueueEntry],
+        startAt: Int,
+        preserveOrder: Bool = false,
+        forceShuffle: Bool? = nil,
+        pickRandomStartWhenShuffling: Bool = false
+    ) {
         preservesCollectionOrder = preserveOrder
         radioHistory = []
-        isShuffled = false
-        unshuffledEntries = []
         lastRemoved = nil
-        let selected = entries.indices.contains(startAt) ? entries[startAt] : entries.first
-        self.entries = preserveOrder ? entries : deduplicated(entries, preserving: selected)
-        index = selected.flatMap { selected in self.entries.firstIndex(where: { $0.id == selected.id }) } ?? 0
+
+        if let forceShuffle {
+            isShuffled = forceShuffle
+            defaults.set(forceShuffle, forKey: Self.shufflePreferenceKey)
+        }
+
+        let ordered: [QueueEntry]
+        let selected: QueueEntry?
+        if pickRandomStartWhenShuffling && isShuffled && !entries.isEmpty {
+            let deduped = preserveOrder ? entries : deduplicated(entries, preserving: entries.first)
+            ordered = deduped
+            selected = deduped.randomElement()
+        } else {
+            let initialSelected = entries.indices.contains(startAt) ? entries[startAt] : entries.first
+            ordered = preserveOrder ? entries : deduplicated(entries, preserving: initialSelected)
+            selected = initialSelected
+        }
+
+        if isShuffled && ordered.count > 1 {
+            unshuffledEntries = ordered
+            let anchor = selected ?? ordered.first
+            var others = ordered.filter { $0.id != anchor?.id }
+            others.shuffle()
+            if let anchor {
+                self.entries = [anchor] + others
+            } else {
+                self.entries = others
+            }
+            index = 0
+        } else {
+            unshuffledEntries = []
+            self.entries = ordered
+            index = selected.flatMap { chosen in self.entries.firstIndex(where: { $0.id == chosen.id }) } ?? 0
+        }
+
         resetSavedPositionForCurrentTrack()
         save()
     }
 
-    func replaceCollection(_ videos: [MusicVideo], startingAt index: Int, albumID: String? = nil) {
+    func replaceCollection(
+        _ videos: [MusicVideo],
+        startingAt index: Int,
+        albumID: String? = nil,
+        forceShuffle: Bool? = nil,
+        pickRandomStartWhenShuffling: Bool = false
+    ) {
         guard videos.indices.contains(index) else { return }
-        replace(videos[index...].map { QueueEntry(video: $0, albumID: albumID) }, startAt: 0, preserveOrder: true)
+        let slice = (pickRandomStartWhenShuffling && (forceShuffle ?? isShuffled))
+            ? videos
+            : Array(videos[index...])
+        replace(
+            slice.map { QueueEntry(video: $0, albumID: albumID) },
+            startAt: 0,
+            preserveOrder: true,
+            forceShuffle: forceShuffle,
+            pickRandomStartWhenShuffling: pickRandomStartWhenShuffling
+        )
     }
 
     func append(_ videos: [MusicVideo]) {
@@ -180,12 +232,18 @@ final class PlaybackQueueStore: ObservableObject {
     }
 
     func toggleShuffle() {
+        setShuffleEnabled(!isShuffled)
+    }
+
+    func setShuffleEnabled(_ enabled: Bool) {
+        defaults.set(enabled, forKey: Self.shufflePreferenceKey)
+        guard enabled != isShuffled else { return }
         guard entries.count > 1 else {
-            isShuffled.toggle()
+            isShuffled = enabled
             save()
             return
         }
-        if !isShuffled {
+        if enabled {
             unshuffledEntries = entries
             let currentEntry = current
             var others = entries.filter { $0.id != currentEntry?.id }
@@ -386,7 +444,6 @@ final class PlaybackQueueStore: ObservableObject {
         unshuffledEntries = []
         radioHistory = []
         index = 0
-        isShuffled = false
         lastRemoved = nil
         savedPosition = 0
         savedDuration = 0
@@ -407,8 +464,8 @@ final class PlaybackQueueStore: ObservableObject {
             entries: [],
             index: 0,
             autoplay: true,
-            repeatMode: .off,
-            isShuffled: false,
+            repeatMode: repeatMode,
+            isShuffled: isShuffled,
             unshuffledEntries: [],
             savedPosition: 0,
             savedDuration: 0,
@@ -609,7 +666,8 @@ final class PlaybackQueueStore: ObservableObject {
         index = selected.flatMap { current in entries.firstIndex(where: { $0.id == current.id }) } ?? 0
         autoplay = state?.autoplay ?? true
         repeatMode = state?.repeatMode ?? .off
-        isShuffled = state?.isShuffled ?? false
+        let savedShufflePref = defaults.object(forKey: Self.shufflePreferenceKey) as? Bool
+        isShuffled = savedShufflePref ?? state?.isShuffled ?? false
         unshuffledEntries = state?.unshuffledEntries ?? []
         if let currentID = current?.video.id, state?.savedTrackID == currentID {
             savedTrackID = currentID

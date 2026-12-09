@@ -317,9 +317,9 @@ func testWave2To5Features() async {
         preconditionFailure("Expected valid SoundCloud permalink")
     }
 
-    // Full Device-to-Device Backup v2 (likes, followed artists, recent, settings) + v1 backwards compatibility
+    // Full Device-to-Device Backup v2 (likes, followed artists, recent, settings, playlist autoDownload) + v1 backwards compatibility
     let v2Backup = MusoLibraryBackup(
-        playlists: [BackupPlaylist(name: "Road Trip", tracks: [trackA])],
+        playlists: [BackupPlaylist(name: "Road Trip", tracks: [trackA], autoDownload: true)],
         likedTracks: [trackA, scTrack],
         followedArtists: [BackupFollowedArtist(id: "sc_user_777", name: "DJ Test")],
         recentTracks: [trackB],
@@ -330,13 +330,55 @@ func testWave2To5Features() async {
     let v2Data = try! PlaylistTransferService.encodeBackup(v2Backup)
     let v2Decoded = try! PlaylistTransferService.decodeBackup(from: v2Data)
     precondition(v2Decoded.version == 2)
+    precondition(v2Decoded.playlists.first?.autoDownload == true)
     precondition(v2Decoded.likedTracks.count == 2 && v2Decoded.followedArtists.first?.id == "sc_user_777")
     precondition(v2Decoded.recentTracks.first?.id == trackB.id && v2Decoded.savedTrackIDs == ["sample_1"])
     precondition(v2Decoded.audioSettings?.streamingQualityMode == "auto" && v2Decoded.audioSettings?.eqEnabled == true)
 
-    let v1JSON = #"{"version":1,"exportedAt":"2026-01-01T00:00:00Z","playlists":[],"playEvents":[],"blockedTrackIDs":[],"blockedArtists":[],"customLyrics":{}}"#
+    let v1JSON = #"{"version":1,"exportedAt":"2026-01-01T00:00:00Z","playlists":[{"id":"11111111-1111-1111-1111-111111111111","name":"Legacy","tracks":[],"createdAt":"2026-01-01T00:00:00Z"}],"playEvents":[],"blockedTrackIDs":[],"blockedArtists":[],"customLyrics":{}}"#
     let v1Decoded = try! PlaylistTransferService.decodeBackup(from: Data(v1JSON.utf8))
     precondition(v1Decoded.version == 1 && v1Decoded.likedTracks.isEmpty && v1Decoded.followedArtists.isEmpty)
+    precondition(v1Decoded.playlists.first?.autoDownload == false)
+
+    // Higher-resolution album cover URL upgrading & ytimg HD fallback chain
+    let tinyYTArt = URL(string: "https://lh3.googleusercontent.com/abc123=w60-h60-l90-rj")!
+    precondition(ArtworkURLUpgrader.highResolutionURL(for: tinyYTArt)?.absoluteString == "https://lh3.googleusercontent.com/abc123=w1080-h1080-l90-rj")
+    let tinyAvatar = URL(string: "http://yt3.ggpht.com/artist456=s176-c-k-c0x00ffffff-no-rj")!
+    precondition(ArtworkURLUpgrader.highResolutionURL(for: tinyAvatar)?.absoluteString == "https://yt3.ggpht.com/artist456=w1080-h1080-l90-rj")
+    let smallSCArt = URL(string: "http://i1.sndcdn.com/artworks-123-large.jpg")!
+    precondition(ArtworkURLUpgrader.highResolutionURL(for: smallSCArt)?.absoluteString == "https://i1.sndcdn.com/artworks-123-t500x500.jpg")
+    let ytimgHQ = URL(string: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")!
+    let ytimgChain = ArtworkURLUpgrader.ytimgFallbackCandidates(for: ytimgHQ).map(\.lastPathComponent)
+    precondition(ytimgChain == ["maxresdefault.jpg", "sddefault.jpg", "hqdefault.jpg"])
+
+    // Persistent shuffle preference across new playlists, collections, clear, and relaunch
+    let shuffleSuite = "MusoShufflePrefTests." + UUID().uuidString
+    let shuffleDefaults = UserDefaults(suiteName: shuffleSuite)!
+    defer { shuffleDefaults.removePersistentDomain(forName: shuffleSuite) }
+    let sq = PlaybackQueueStore(defaults: shuffleDefaults)
+    let st1 = MusicVideo(id: "shuftrack01", title: "Alpha", channelTitle: "Band", thumbnailURL: nil)
+    let st2 = MusicVideo(id: "shuftrack02", title: "Beta", channelTitle: "Band", thumbnailURL: nil)
+    let st3 = MusicVideo(id: "shuftrack03", title: "Gamma", channelTitle: "Band", thumbnailURL: nil)
+    let st4 = MusicVideo(id: "shuftrack04", title: "Delta", channelTitle: "Band", thumbnailURL: nil)
+    precondition(sq.isShuffled == false)
+    sq.replace([QueueEntry(video: st1), QueueEntry(video: st2), QueueEntry(video: st3), QueueEntry(video: st4)], startAt: 0)
+    sq.toggleShuffle()
+    precondition(sq.isShuffled == true)
+    // Loading another playlist keeps shuffle ON, anchors selected track at index 0, and preserves original order for unshuffle
+    sq.replace([QueueEntry(video: st1), QueueEntry(video: st2), QueueEntry(video: st3), QueueEntry(video: st4)], startAt: 2)
+    precondition(sq.isShuffled == true && sq.current?.video == st3 && sq.entries.count == 4)
+    sq.setShuffleEnabled(false)
+    precondition(sq.isShuffled == false && sq.entries.map(\.video) == [st1, st2, st3, st4] && sq.current?.video == st3)
+    // Force-shuffling a collection enables and persists shuffle across clear and fresh app relaunch
+    sq.replaceCollection([st1, st2, st3, st4], startingAt: 0, albumID: "ALBUM_HD", forceShuffle: true, pickRandomStartWhenShuffling: true)
+    precondition(sq.isShuffled == true && sq.entries.count == 4)
+    sq.clear()
+    precondition(sq.isShuffled == true)
+    let relaunchedQueue = PlaybackQueueStore(defaults: shuffleDefaults)
+    precondition(relaunchedQueue.isShuffled == true)
+    relaunchedQueue.setShuffleEnabled(false)
+    let relaunchedOffQueue = PlaybackQueueStore(defaults: shuffleDefaults)
+    precondition(relaunchedOffQueue.isShuffled == false)
 
     let scModel = SearchViewModel(
         service: StubYouTubeService(),
@@ -354,5 +396,5 @@ func testWave2To5Features() async {
     scModel.filter = .songs
     precondition(scModel.filteredRankedResults.count == 1)
 
-    print("Passed: Wave 2–7 EQ/DSP, M3U/CSV/Backup v2, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/DRM/Pagination/Albums/Links, Share URLs, YouTube Top Result Artists, and Streaming Quality Mode checks.")
+    print("Passed: Wave 2–7 EQ/DSP, M3U/CSV/Backup v2, Stats, Blocking/Recs, Lyrics Romanization/Priority, Player Customization, SoundCloud HLS/DRM/Pagination/Albums/Links, Share URLs, YouTube Top Result Artists, Streaming Quality Mode, HD Covers, and Persistent Shuffle checks.")
 }

@@ -8,6 +8,7 @@ struct LikedSongsView: View {
     @ObservedObject var player: AVPlayerService
     @ObservedObject var downloads: DownloadManager
     @ObservedObject var auth: GoogleAuthStore
+    @ObservedObject private var audioPreferences = AudioPreferencesStore.shared
     @State private var filterText = ""
     @State private var statusBanner: String?
 
@@ -68,9 +69,7 @@ struct LikedSongsView: View {
                         .buttonStyle(.borderedProminent)
 
                         Button {
-                            var shuffled = filteredTracks
-                            shuffled.shuffle()
-                            player.playVideos(shuffled)
+                            player.playVideosShuffled(filteredTracks)
                         } label: {
                             Label("Shuffle", systemImage: "shuffle")
                                 .frame(maxWidth: .infinity)
@@ -86,6 +85,24 @@ struct LikedSongsView: View {
                     } label: {
                         Label("Download All Liked Songs", systemImage: "arrow.down.circle")
                     }
+                }
+
+                Toggle(isOn: Binding(
+                    get: { audioPreferences.autoDownloadLikedSongs },
+                    set: { enabled in
+                        audioPreferences.autoDownloadLikedSongs = enabled
+                        if enabled {
+                            let downloadable = syncService.likedTracks.filter { !LocalAudioLibraryStore.shared.isLocalTrackID($0.id) }
+                            if !downloadable.isEmpty {
+                                downloads.downloadAll(downloadable)
+                            }
+                            statusBanner = "Auto-download enabled — liked songs will download automatically."
+                        } else {
+                            statusBanner = "Auto-download turned off for Liked Songs."
+                        }
+                    }
+                )) {
+                    Label("Auto-Download Liked Songs", systemImage: "arrow.down.circle.fill")
                 }
             }
 

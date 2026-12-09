@@ -204,7 +204,7 @@ struct ArtistDetailView: View {
 
     private var headerSection: some View {
         VStack(spacing: 14) {
-            MusicArtwork(url: profile?.thumbnailURL ?? artist.thumbnailURL, symbol: "person.fill")
+            MusicArtwork(url: profile?.thumbnailURL ?? artist.thumbnailURL, symbol: "person.fill", maxPixelSize: 720)
                 .frame(width: 144, height: 144)
                 .clipShape(Circle())
                 .shadow(color: .black.opacity(0.2), radius: 12, y: 6)
@@ -240,7 +240,7 @@ struct ArtistDetailView: View {
                     .buttonStyle(.bordered)
 
                     Button {
-                        player.playVideos(songs.shuffled())
+                        player.playVideosShuffled(songs)
                     } label: {
                         Label("Shuffle", systemImage: "shuffle")
                     }

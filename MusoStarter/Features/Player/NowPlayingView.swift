@@ -191,7 +191,8 @@ struct NowPlayingView: View {
             MusicArtwork(
                 url: entry.video.thumbnailURL,
                 localURL: downloads.localArtworkURL(for: entry.video.id)
-                    ?? LocalAudioLibraryStore.shared.artworkURL(for: entry.video.id)
+                    ?? LocalAudioLibraryStore.shared.artworkURL(for: entry.video.id),
+                maxPixelSize: 1080
             )
             .frame(maxWidth: maxArtwork, maxHeight: maxArtwork)
             .frame(maxWidth: .infinity)

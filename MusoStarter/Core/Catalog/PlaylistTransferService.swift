@@ -19,12 +19,33 @@ struct BackupPlaylist: Identifiable, Codable, Equatable, Sendable {
     let name: String
     let tracks: [MusicVideo]
     let createdAt: Date
+    let autoDownload: Bool
 
-    nonisolated init(id: UUID = UUID(), name: String, tracks: [MusicVideo] = [], createdAt: Date = Date()) {
+    nonisolated init(
+        id: UUID = UUID(),
+        name: String,
+        tracks: [MusicVideo] = [],
+        createdAt: Date = Date(),
+        autoDownload: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.tracks = tracks
         self.createdAt = createdAt
+        self.autoDownload = autoDownload
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, tracks, createdAt, autoDownload
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.tracks = try c.decodeIfPresent([MusicVideo].self, forKey: .tracks) ?? []
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.autoDownload = try c.decodeIfPresent(Bool.self, forKey: .autoDownload) ?? false
     }
 }
 

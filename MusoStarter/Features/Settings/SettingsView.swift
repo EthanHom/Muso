@@ -87,7 +87,20 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
 
                     Toggle("Download over Wi-Fi only", isOn: $audioPreferences.wifiOnlyDownloads)
-                    Toggle("Auto-download liked songs", isOn: $audioPreferences.autoDownloadLikedSongs)
+                    Toggle("Auto-download liked songs", isOn: Binding(
+                        get: { audioPreferences.autoDownloadLikedSongs },
+                        set: { enabled in
+                            audioPreferences.autoDownloadLikedSongs = enabled
+                            if enabled {
+                                let downloadable = YouTubeSyncService.shared.likedTracks.filter {
+                                    !LocalAudioLibraryStore.shared.isLocalTrackID($0.id)
+                                }
+                                if !downloadable.isEmpty {
+                                    downloads.downloadAll(downloadable)
+                                }
+                            }
+                        }
+                    ))
                     LabeledContent("Downloaded songs", value: "\(downloads.tracks.count)")
                     LabeledContent("Storage used", value: downloads.formattedStorageSize)
                     Text("Downloaded audio files are stored locally on this device and excluded from iCloud backup.")

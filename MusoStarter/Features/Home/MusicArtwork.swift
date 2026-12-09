@@ -60,7 +60,7 @@ final class ArtworkImageCache: @unchecked Sendable {
         if let local = localURL ?? (remoteURL?.isFileURL == true ? remoteURL : nil) {
             return "file:\(local.path)#\(maxPixelSize)"
         }
-        if let remote = remoteURL, !remote.isFileURL {
+        if let remote = ArtworkURLUpgrader.highResolutionURL(for: remoteURL), !remote.isFileURL {
             return "url:\(remote.absoluteString)#\(maxPixelSize)"
         }
         return nil
@@ -79,7 +79,9 @@ final class ArtworkImageCache: @unchecked Sendable {
         }
 
         let effectiveLocal = localURL ?? (remoteURL?.isFileURL == true ? remoteURL : nil)
-        let effectiveRemote = (effectiveLocal == nil && remoteURL?.isFileURL == false) ? remoteURL : nil
+        let upgradedRemote = (effectiveLocal == nil && remoteURL?.isFileURL == false)
+            ? ArtworkURLUpgrader.highResolutionURL(for: remoteURL)
+            : nil
         let urlSession = self.session
 
         return await coalescer.run(key: key) {
@@ -88,23 +90,31 @@ final class ArtworkImageCache: @unchecked Sendable {
                 decoded = await Task.detached(priority: .userInitiated) {
                     Self.downsample(fileURL: local, maxPixelSize: maxPixelSize)
                 }.value
-            } else if let remote = effectiveRemote,
+            } else if let remote = upgradedRemote,
                       let scheme = remote.scheme?.lowercased(),
                       scheme == "https" || scheme == "http" {
-                var request = URLRequest(url: remote)
-                request.cachePolicy = .returnCacheDataElseLoad
-                request.timeoutInterval = 15
-                if let (data, response) = try? await urlSession.data(for: request),
-                   let http = response as? HTTPURLResponse,
-                   (200..<300).contains(http.statusCode),
-                   !data.isEmpty,
-                   data.count <= 8_000_000 {
-                    decoded = await Task.detached(priority: .userInitiated) {
-                        Self.downsample(data: data, maxPixelSize: maxPixelSize)
-                    }.value
-                } else {
-                    decoded = nil
+                let candidates = maxPixelSize >= 320
+                    ? ArtworkURLUpgrader.ytimgFallbackCandidates(for: remote)
+                    : [remote]
+                var resolvedImage: UIImage?
+                for candidate in candidates {
+                    var request = URLRequest(url: candidate)
+                    request.cachePolicy = .returnCacheDataElseLoad
+                    request.timeoutInterval = 15
+                    if let (data, response) = try? await urlSession.data(for: request),
+                       let http = response as? HTTPURLResponse,
+                       (200..<300).contains(http.statusCode),
+                       !data.isEmpty,
+                       data.count <= 10_000_000 {
+                        if let img = await Task.detached(priority: .userInitiated, operation: {
+                            Self.downsample(data: data, maxPixelSize: maxPixelSize)
+                        }).value {
+                            resolvedImage = img
+                            break
+                        }
+                    }
                 }
+                decoded = resolvedImage
             } else {
                 decoded = nil
             }

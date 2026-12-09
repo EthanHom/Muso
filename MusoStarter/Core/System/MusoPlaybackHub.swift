@@ -147,11 +147,10 @@ final class MusoPlaybackHub {
     @discardableResult
     func playLikedSongs(shuffled: Bool = false, startAt index: Int = 0) -> Bool {
         guard let player else { return false }
-        var tracks = YouTubeSyncService.shared.likedTracks
+        let tracks = YouTubeSyncService.shared.likedTracks
         guard !tracks.isEmpty else { return false }
         if shuffled {
-            tracks.shuffle()
-            player.playVideos(tracks, startAt: 0)
+            player.playVideosShuffled(tracks)
         } else {
             let safeIndex = min(max(0, index), tracks.count - 1)
             player.playVideos(tracks, startAt: safeIndex)
@@ -166,10 +165,9 @@ final class MusoPlaybackHub {
         guard let player,
               let playlist = library?.playlists.first(where: { $0.id == id }),
               !playlist.tracks.isEmpty else { return false }
-        var tracks = playlist.tracks
+        let tracks = playlist.tracks
         if shuffled {
-            tracks.shuffle()
-            player.playVideos(tracks, startAt: 0)
+            player.playVideosShuffled(tracks)
         } else {
             let safeIndex = min(max(0, index), tracks.count - 1)
             player.playVideos(tracks, startAt: safeIndex)
@@ -182,10 +180,13 @@ final class MusoPlaybackHub {
     @discardableResult
     func playDownloads(shuffled: Bool = false) -> Bool {
         guard let player else { return false }
-        var tracks = (downloads?.tracks.map(\.video) ?? []) + LocalAudioLibraryStore.shared.tracks.map(\.asMusicVideo)
+        let tracks = (downloads?.tracks.map(\.video) ?? []) + LocalAudioLibraryStore.shared.tracks.map(\.asMusicVideo)
         guard !tracks.isEmpty else { return false }
-        if shuffled { tracks.shuffle() }
-        player.playVideos(tracks)
+        if shuffled {
+            player.playVideosShuffled(tracks)
+        } else {
+            player.playVideos(tracks)
+        }
         onOpenPlayerRequested?()
         notifyStateChanged()
         return true

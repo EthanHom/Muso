@@ -9,19 +9,36 @@ struct UserPlaylist: Identifiable, Codable, Equatable {
     var tracks: [MusicVideo]
     var createdAt: Date
     var customCoverFileName: String?
+    var autoDownload: Bool
 
     init(
         id: UUID = UUID(),
         name: String,
         tracks: [MusicVideo] = [],
         createdAt: Date = Date(),
-        customCoverFileName: String? = nil
+        customCoverFileName: String? = nil,
+        autoDownload: Bool = false
     ) {
         self.id = id
         self.name = name
         self.tracks = tracks
         self.createdAt = createdAt
         self.customCoverFileName = customCoverFileName
+        self.autoDownload = autoDownload
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, tracks, createdAt, customCoverFileName, autoDownload
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.tracks = try c.decodeIfPresent([MusicVideo].self, forKey: .tracks) ?? []
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.customCoverFileName = try c.decodeIfPresent(String.self, forKey: .customCoverFileName)
+        self.autoDownload = try c.decodeIfPresent(Bool.self, forKey: .autoDownload) ?? false
     }
 }
 
@@ -98,6 +115,18 @@ final class LibraryStore: ObservableObject {
         return true
     }
 
+    func setAutoDownload(_ enabled: Bool, for playlistID: UUID) {
+        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
+        playlists[index].autoDownload = enabled
+        savePlaylists()
+        if enabled {
+            let downloadable = playlists[index].tracks.filter { !LocalAudioLibraryStore.shared.isLocalTrackID($0.id) }
+            if !downloadable.isEmpty {
+                DownloadManager.shared.downloadAll(downloadable)
+            }
+        }
+    }
+
     @discardableResult
     func createOrImportPlaylist(name: String, tracks: [MusicVideo]) -> UserPlaylist {
         let base = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,14 +147,32 @@ final class LibraryStore: ObservableObject {
         var added = 0
         for item in imported {
             if let existingIndex = playlists.firstIndex(where: { $0.name.localizedCaseInsensitiveCompare(item.name) == .orderedSame }) {
+                var addedTracks: [MusicVideo] = []
                 for track in item.tracks where !playlists[existingIndex].tracks.contains(where: { QueueDeduplicator.isDuplicate($0, track) }) {
                     playlists[existingIndex].tracks.append(track)
+                    addedTracks.append(track)
+                }
+                if item.autoDownload {
+                    playlists[existingIndex].autoDownload = true
+                }
+                if playlists[existingIndex].autoDownload {
+                    let downloadable = (item.autoDownload ? playlists[existingIndex].tracks : addedTracks)
+                        .filter { !LocalAudioLibraryStore.shared.isLocalTrackID($0.id) }
+                    if !downloadable.isEmpty {
+                        DownloadManager.shared.downloadAll(downloadable)
+                    }
                 }
             } else {
                 var clean = item
                 clean.customCoverFileName = nil
                 playlists.append(clean)
                 added += 1
+                if clean.autoDownload {
+                    let downloadable = clean.tracks.filter { !LocalAudioLibraryStore.shared.isLocalTrackID($0.id) }
+                    if !downloadable.isEmpty {
+                        DownloadManager.shared.downloadAll(downloadable)
+                    }
+                }
             }
         }
         savePlaylists()
@@ -136,13 +183,24 @@ final class LibraryStore: ObservableObject {
         guard let index = playlists.firstIndex(where: { $0.id == playlistID }),
               !playlists[index].tracks.contains(where: { QueueDeduplicator.isDuplicate($0, track) }) else { return }
         playlists[index].tracks.append(track)
+        let shouldAutoDownload = playlists[index].autoDownload
         savePlaylists()
+        if shouldAutoDownload && !LocalAudioLibraryStore.shared.isLocalTrackID(track.id) {
+            DownloadManager.shared.download(track)
+        }
     }
 
     func setTracks(_ tracks: [MusicVideo], for playlistID: UUID) {
         guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
         playlists[index].tracks = tracks
+        let shouldAutoDownload = playlists[index].autoDownload
         savePlaylists()
+        if shouldAutoDownload {
+            let downloadable = tracks.filter { !LocalAudioLibraryStore.shared.isLocalTrackID($0.id) }
+            if !downloadable.isEmpty {
+                DownloadManager.shared.downloadAll(downloadable)
+            }
+        }
     }
 
     func removeTrack(_ trackID: String, from playlistID: UUID) {

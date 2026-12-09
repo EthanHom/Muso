@@ -142,7 +142,7 @@ struct HomeView: View {
                     ForEach(Array(topPicks.prefix(12).enumerated()), id: \.element.id) { index, video in
                         Button { player.playVideos(topPicks, startAt: index) } label: {
                             VStack(alignment: .leading, spacing: 10) {
-                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 560)
+                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 800)
                                     .frame(width: 264, height: 264)
                                     .overlay(alignment: .bottomTrailing) {
                                         Image(systemName: "play.fill")
@@ -177,7 +177,7 @@ struct HomeView: View {
                 ForEach(Array(discoverNewTracks.enumerated()), id: \.element.id) { index, video in
                     Button { player.playVideos(discoverNewTracks, startAt: index) } label: {
                         VStack(alignment: .leading, spacing: 8) {
-                            MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 360)
+                            MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 480)
                                 .frame(width: 158, height: 158)
                             Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2)
                             ArtistName(video: video).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -200,7 +200,7 @@ struct HomeView: View {
                     ForEach(Array(history.recent.prefix(50).enumerated()), id: \.element.id) { index, video in
                         Button { player.playVideos(history.recent, startAt: index) } label: {
                             VStack(alignment: .leading, spacing: 8) {
-                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 360).frame(width: 158, height: 158)
+                                MusicArtwork(url: video.thumbnailURL, localURL: downloads.localArtworkURL(for: video.id), maxPixelSize: 480).frame(width: 158, height: 158)
                                 Text(video.title).font(.subheadline.weight(.medium)).lineLimit(2)
                                 ArtistName(video: video).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }.frame(width: 158, alignment: .leading)
@@ -225,7 +225,7 @@ struct HomeView: View {
                                 localURL: library.customCoverURL(for: playlist)
                                     ?? playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.id) },
                                 symbol: "music.note.list",
-                                maxPixelSize: 360
+                                maxPixelSize: 480
                             )
                                 .frame(width: 158, height: 158)
                             Text(playlist.name).font(.subheadline.weight(.medium)).lineLimit(2)

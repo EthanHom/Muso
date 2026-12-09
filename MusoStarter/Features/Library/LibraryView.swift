@@ -383,7 +383,8 @@ struct UserPlaylistView: View {
                             MusicArtwork(
                                 url: playlist.tracks.first?.thumbnailURL,
                                 localURL: library.customCoverURL(for: playlist)
-                                    ?? playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.id) }
+                                    ?? playlist.tracks.first.flatMap { downloads.localArtworkURL(for: $0.id) ?? LocalAudioLibraryStore.shared.artworkURL(for: $0.id) },
+                                maxPixelSize: 512
                             )
                             .frame(width: 88, height: 88)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -435,15 +436,34 @@ struct UserPlaylistView: View {
                                 .buttonStyle(.borderedProminent)
 
                                 Button {
-                                    downloads.downloadAll(playlist.tracks)
-                                    statusBanner = "Queued \(playlist.tracks.count) tracks for offline download."
+                                    player.playVideosShuffled(playlist.tracks)
                                 } label: {
-                                    Label("Download All", systemImage: "arrow.down.circle")
+                                    Label("Shuffle", systemImage: "shuffle")
                                         .frame(maxWidth: .infinity)
                                 }
                                 .buttonStyle(.bordered)
                             }
                             .padding(.vertical, 2)
+
+                            Button {
+                                let downloadable = playlist.tracks.filter { !LocalAudioLibraryStore.shared.isLocalTrackID($0.id) }
+                                downloads.downloadAll(downloadable)
+                                statusBanner = "Queued \(downloadable.count) track\(downloadable.count == 1 ? "" : "s") for offline download."
+                            } label: {
+                                Label("Download All", systemImage: "arrow.down.circle")
+                            }
+                        }
+
+                        Toggle(isOn: Binding(
+                            get: { playlist.autoDownload },
+                            set: { enabled in
+                                library.setAutoDownload(enabled, for: playlistID)
+                                statusBanner = enabled
+                                    ? "Auto-download enabled — all songs in \"\(playlist.name)\" will download automatically."
+                                    : "Auto-download turned off for \"\(playlist.name)\"."
+                            }
+                        )) {
+                            Label("Auto-Download Songs", systemImage: "arrow.down.circle.fill")
                         }
 
                         if duplicateCount > 0 {

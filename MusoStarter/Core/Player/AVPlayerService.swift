@@ -287,6 +287,20 @@ final class AVPlayerService: PlayerService, ObservableObject {
         loadCurrentAndPlay(resumeFromSession: false)
     }
 
+    /// Starts playing the list with shuffle turned on (and persisted) from a random starting track.
+    func playVideosShuffled(_ videos: [MusicVideo]) {
+        guard !videos.isEmpty else { return }
+        persistPlaybackSession(force: true)
+        resetCrossfadeState()
+        queueStore.replace(
+            videos.map { QueueEntry(video: $0) },
+            startAt: 0,
+            forceShuffle: true,
+            pickRandomStartWhenShuffling: true
+        )
+        loadCurrentAndPlay(resumeFromSession: false)
+    }
+
     func playStation(seed: MusicVideo) {
         queueStore.autoplay = true
         playVideos([seed])
@@ -297,6 +311,20 @@ final class AVPlayerService: PlayerService, ObservableObject {
         persistPlaybackSession(force: true)
         resetCrossfadeState()
         queueStore.replaceCollection(videos, startingAt: index, albumID: albumID)
+        loadCurrentAndPlay(resumeFromSession: false)
+    }
+
+    func playCollectionShuffled(_ videos: [MusicVideo], albumID: String? = nil) {
+        guard !videos.isEmpty else { return }
+        persistPlaybackSession(force: true)
+        resetCrossfadeState()
+        queueStore.replaceCollection(
+            videos,
+            startingAt: 0,
+            albumID: albumID,
+            forceShuffle: true,
+            pickRandomStartWhenShuffling: true
+        )
         loadCurrentAndPlay(resumeFromSession: false)
     }
 
@@ -1324,7 +1352,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
         let localURL = localArtworkLookup?(track.id)
         let remoteURL = (track.artworkURL?.scheme?.lowercased() == "https") ? track.artworkURL : nil
         guard localURL != nil || remoteURL != nil else { return }
-        if let key = ArtworkImageCache.cacheKey(localURL: localURL, remoteURL: remoteURL, maxPixelSize: 600),
+        if let key = ArtworkImageCache.cacheKey(localURL: localURL, remoteURL: remoteURL, maxPixelSize: 1080),
            let cached = ArtworkImageCache.shared.cachedImage(forKey: key) {
             artwork = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
             updateNowPlaying()
@@ -1334,7 +1362,7 @@ final class AVPlayerService: PlayerService, ObservableObject {
             let image = await ArtworkImageCache.shared.image(
                 localURL: localURL,
                 remoteURL: remoteURL,
-                maxPixelSize: 600
+                maxPixelSize: 1080
             )
             guard !Task.isCancelled, let self, self.loadID == generation, let image else { return }
             self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
